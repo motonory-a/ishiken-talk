@@ -246,6 +246,43 @@ async function report(env, body) {
   return json({ ok: true });
 }
 
+// 短編アニメ用：声の聞き比べ（決まったセリフだけ。初回に作ってKVに30日置く）
+const VOICE_TRIAL = [
+  { name: "ルチカ（華やかな努力家）", text: "おはよう。今日も、ばっちり決まってるでしょ？ …ほんとはね、ちょっとだけ、寝ぐせと戦ってたの。",
+    voices: [["A Sakuya（いまの声）", "8kgj5469z1URcH4MB2G4"], ["B Kano", "OSwaPSNdfituxkWcjlkR"], ["C Mitsuki", "gARvXPexe5VF3cKZBian"]] },
+  { name: "アメリア（落ち着いた、気持ちを言うのが苦手）", text: "…あ、来てくれたんだ。べつに、待ってたわけじゃ、ないけど。…うん、ちょっとだけ、うれしい。",
+    voices: [["A Yuki（いまの声）", "JTlYtJrcTzPC71hMLOxo"], ["B Aki", "ngvNHfiCrXLPAHcTrZK1"], ["C Kuon", "B8gJV1IhpuegLxdpXFOE"]] },
+  { name: "ロゼ（世話好きでおしゃべり）", text: "あら、手が冷たいですね！ いますぐ、あったかいお茶をいれますから、そこに座っててくださいね。",
+    voices: [["A Sameno（いまの声）", "hMK7c1GPJmptCzI4bQIu"], ["B Suzu", "6awt6FKyZGV0HyQEwisX"], ["C Yui", "fUjY9K2nAIwlALOwSiwc"]] }
+];
+const TRIAL_MODEL = "eleven_multilingual_v2";
+async function trialAudio(env, i, j) {
+  const c = VOICE_TRIAL[i], v = c && c.voices[j];
+  if (!v) return json({ error: "not_found" }, 404);
+  const key = `vtrial:${TRIAL_MODEL}:${v[1]}:${i}`;
+  let buf = await env.KV.get(key, "arrayBuffer");
+  if (!buf) {
+    if (!env.ELEVENLABS_API_KEY) return json({ error: "tts_not_ready" }, 503);
+    const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${v[1]}?output_format=mp3_44100_128`, {
+      method: "POST",
+      headers: { "xi-api-key": env.ELEVENLABS_API_KEY, "content-type": "application/json", accept: "audio/mpeg" },
+      body: JSON.stringify({ text: c.text, model_id: TRIAL_MODEL, language_code: "ja", voice_settings: { stability: 0.45, similarity_boost: 0.75, style: 0.2 } })
+    });
+    if (!res.ok) return json({ error: "tts_error", code: res.status }, 502);
+    buf = await res.arrayBuffer();
+    await env.KV.put(key, buf, { expirationTtl: 60 * 60 * 24 * 30 });
+  }
+  return new Response(buf, { headers: { "content-type": "audio/mpeg", "cache-control": "public, max-age=86400" } });
+}
+function trialPage() {
+  const esc = s => s.replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const rows = VOICE_TRIAL.map((c, i) => `<section><h2>${esc(c.name)}</h2><p class="t">「${esc(c.text)}」</p>` +
+    c.voices.map((v, j) => `<div class="v"><span>${esc(v[0])}</span><audio controls preload="none" src="/voices/${i}/${j}.mp3"></audio></div>`).join("") + `</section>`).join("");
+  return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>いしけん 声の聞き比べ</title>
+<style>body{font-family:sans-serif;max-width:640px;margin:0 auto;padding:16px;background:#faf7ff;color:#333}h1{font-size:20px}h2{font-size:17px;margin:0 0 6px}section{background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0001}.t{color:#555;font-size:14px}.v{display:flex;align-items:center;gap:8px;margin:8px 0;flex-wrap:wrap}.v span{min-width:140px;font-weight:bold}audio{width:100%;max-width:320px}small{color:#777}</style>
+<h1>いしけん！ 短編アニメ用 声の聞き比べ</h1><p><small>同じセリフを3つの声で読んでいます（ElevenLabs・高品質モデル）。気に入った声を A・B・C で教えてください。最初の再生は作るのに数秒かかります。</small></p>${rows}</html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -261,6 +298,8 @@ export default {
         const buf = await env.KV.get(`audio:${url.pathname.slice(3, 35)}`, "arrayBuffer");
         return buf ? new Response(buf, { headers: { "content-type": "audio/mpeg", "access-control-allow-origin": "*", "cache-control": "private, max-age=600" } }) : json({ error: "gone" }, 404);
       }
+      if (req.method === "GET" && url.pathname === "/voices") return trialPage();
+      { const m = url.pathname.match(/^\/voices\/(\d)\/(\d)\.mp3$/); if (req.method === "GET" && m) return await trialAudio(env, Number(m[1]), Number(m[2])); }
       if (url.pathname === "/health") return json({ ok: true, name: "ishiken-talk" });
       return json({ error: "not_found" }, 404);
     } catch (e) {
