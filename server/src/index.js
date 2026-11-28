@@ -226,7 +226,8 @@ async function sync(env, body) {
 
 // 部員パスの購入・解約を受け取る（RevenueCat の Webhook）
 async function webhook(env, req) {
-  if (req.headers.get("authorization") !== `Bearer ${env.WEBHOOK_SECRET}`) return json({ error: "unauthorized" }, 401);
+  const auth = req.headers.get("authorization") || "";
+  if (!env.WEBHOOK_SECRET || (auth !== env.WEBHOOK_SECRET && auth !== `Bearer ${env.WEBHOOK_SECRET}`)) return json({ error: "unauthorized" }, 401);
   const ev = (await req.json()).event || {};
   const userId = ev.app_user_id;
   if (!userId) return json({ ok: true });
