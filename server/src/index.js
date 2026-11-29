@@ -306,7 +306,7 @@ function trialPage() {
     c.voices.map((v, j) => `<div class="v"><span>${esc(v[0])}</span><audio controls preload="none" src="/voices/${i}/${j}.mp3"></audio></div>`).join("") + `</section>`).join("");
   return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>いしけん 声の聞き比べ</title>
 <style>body{font-family:sans-serif;max-width:640px;margin:0 auto;padding:16px;background:#faf7ff;color:#333}h1{font-size:20px}h2{font-size:17px;margin:0 0 6px}section{background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0001}.t{color:#555;font-size:14px}.v{display:flex;align-items:center;gap:8px;margin:8px 0;flex-wrap:wrap}.v span{min-width:140px;font-weight:bold}audio{width:100%;max-width:320px}small{color:#777}</style>
-<h1>いしけん！ 短編アニメ用 声の聞き比べ</h1><p><small>同じセリフを3つの声で読んでいます（ElevenLabs・高品質モデル）。気に入った声を A・B・C で教えてください。最初の再生は作るのに数秒かかります。</small></p>${rows}</html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
+<h1>いしけん！ 短編アニメ用 声の聞き比べ</h1><p><small>同じセリフを3つの声で読んでいます（ElevenLabs・高品質モデル）。気に入った声を A・B・C で教えてください。最初の再生は作るのに数秒かかります。</small></p>${neg}${rows}</html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
 }
 
 // 発音を直す聞き比べ(2026-11-29 アッキーがルチカA・アメリアA・ロゼAを選択)。直す前と直した後を同じ声で並べる
@@ -346,13 +346,35 @@ async function fixAudio(env, i, j) {
   }
   return new Response(buf, { headers: { "content-type": "audio/mpeg", "cache-control": "public, max-age=86400" } });
 }
+
+// 「寝ぐせ」の読み直し(アッキー 11/29 13:14「発音①が良い。寝癖の発音が変」)。①の読み方のまま、書き方だけ変えて比べる
+const NEGUSE = [
+  ["a 漢字で「寝ぐせ」", "おはよう！ きょうも、ばっちり、きまってるでしょ？ ほんとはね。ちょっとだけ、寝ぐせと、たたかってたの。"],
+  ["b カタカナで「ネグセ」", "おはよう！ きょうも、ばっちり、きまってるでしょ？ ほんとはね。ちょっとだけ、ネグセと、たたかってたの。"],
+  ["c 言いかえ「はねた髪」", "おはよう！ きょうも、ばっちり、きまってるでしょ？ ほんとはね。ちょっとだけ、はねた髪と、たたかってたの。"],
+  ["d 言いかえ「朝の髪」", "おはよう！ きょうも、ばっちり、きまってるでしょ？ ほんとはね。けさは、髪の毛と、ちょっとだけ、たたかってたの。"]
+];
+async function negAudio(env, j) {
+  const v = NEGUSE[j]; if (!v) return json({ error: "not_found" }, 404);
+  const id = VOICE_FIX[0].id, key = `vneg:${id}:${j}:${v[1].length}`;
+  let buf = await env.KV.get(key, "arrayBuffer");
+  if (!buf) {
+    const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${id}?output_format=mp3_44100_128`, {
+      method: "POST", headers: { "xi-api-key": env.ELEVENLABS_API_KEY, "content-type": "application/json", accept: "audio/mpeg" },
+      body: JSON.stringify({ text: v[1], model_id: "eleven_multilingual_v2", language_code: "ja", voice_settings: FIX_SET }) });
+    if (!res.ok) return json({ error: "tts_error", code: res.status }, 502);
+    buf = await res.arrayBuffer(); await env.KV.put(key, buf, { expirationTtl: 60 * 60 * 24 * 30 });
+  }
+  return new Response(buf, { headers: { "content-type": "audio/mpeg", "cache-control": "public, max-age=86400" } });
+}
 function fixPage() {
   const esc = s => s.replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
   const rows = VOICE_FIX.map((c, i) => `<section><h2>${esc(c.name)}</h2><p class="t">直す前のセリフ：「${esc(c.before)}」<br>直した後のセリフ：「${esc(c.after)}」</p>` +
     FIX_VARIANTS.map((v, j) => `<div class="v"><span>${esc(v[0])}</span><audio controls preload="none" src="/voices2/${i}/${j}.mp3"></audio></div>`).join("") + `</section>`).join("");
+  const neg = `<section style="border:2px solid #8E6AD8"><h2>NEW 「寝ぐせ」の読み直し（ルチカ・①の読み方）</h2>` + NEGUSE.map((v, j) => `<div class="v"><span>${esc(v[0])}</span><p class="t">「${esc(v[1])}」</p><audio controls preload="none" src="/voices2/neg/${j}.mp3"></audio></div>`).join("") + `</section>`;
   return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>いしけん 発音の直し 聞き比べ</title>
 <style>body{font-family:sans-serif;max-width:640px;margin:0 auto;padding:16px;background:#faf7ff;color:#333}h1{font-size:20px}h2{font-size:17px;margin:0 0 6px}section{background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0001}.t{color:#555;font-size:13px}.v{margin:10px 0}.v span{display:block;font-weight:bold;font-size:14px;margin-bottom:4px}audio{width:100%}small{color:#777}</style>
-<h1>いしけん！ 声の発音 直す前／直した後</h1><p><small>選んでもらったA（ルチカ・アメリア・ロゼ）の声で、同じ内容を読み比べています。いちばん自然な番号を教えてください。最初の再生は作るのに数秒かかります。</small></p>${rows}</html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
+<h1>いしけん！ 声の発音 直す前／直した後</h1><p><small>選んでもらったA（ルチカ・アメリア・ロゼ）の声で、同じ内容を読み比べています。いちばん自然な番号を教えてください。最初の再生は作るのに数秒かかります。</small></p>${neg}${rows}</html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
 }
 
 export default {
@@ -372,6 +394,7 @@ export default {
       }
       if (req.method === "GET" && url.pathname === "/voices") return trialPage();
       if (req.method === "GET" && url.pathname === "/voices2") return fixPage();
+      { const m = url.pathname.match(/^\/voices2\/neg\/(\d)\.mp3$/); if (req.method === "GET" && m) return await negAudio(env, Number(m[1])); }
       { const m = url.pathname.match(/^\/voices2\/(\d)\/(\d)\.mp3$/); if (req.method === "GET" && m) return await fixAudio(env, Number(m[1]), Number(m[2])); }
       { const m = url.pathname.match(/^\/voices\/(\d)\/(\d)\.mp3$/); if (req.method === "GET" && m) return await trialAudio(env, Number(m[1]), Number(m[2])); }
       if (req.method === "GET" && /^\/v\/[0-9a-f]{32}\.mp3$/.test(url.pathname)) {
