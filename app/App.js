@@ -2,7 +2,7 @@ import { createAudioPlayer, setAudioModeAsync } from "expo-audio";
 import Purchases from "react-native-purchases";
 import * as Notifications from "expo-notifications";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Image, KeyboardAvoidingView, Linking, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { FlatList, Image, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import CHARS from "./src/chars";
@@ -280,34 +280,45 @@ function useVoiceInput(onText) {
 }
 
 // キャラの声（部員パスの特典。無料は1日3回お試し）。Web版・iPhone・Androidとも expo-audio で再生
+// 声は同時に1つだけ。返事が来たら自動で流し、🔈は「もう一度聞く」（鳴っている間に押すと止まる）
 let audioModeSet = false;
 function useSpeaker(userId, charNo, setInfo) {
   const [playing, setPlaying] = useState(-1);
   const player = useRef(null);
-  const stopNow = () => { try { player.current && player.current.remove(); } catch {} player.current = null; };
+  const playingRef = useRef(-1);
+  const token = useRef(0);
+  const shown = useRef("");
+  const mark = i => { playingRef.current = i; setPlaying(i); };
+  const stopNow = () => { token.current++; try { player.current && player.current.remove(); } catch {} player.current = null; mark(-1); };
   useEffect(() => stopNow, []);
-  const speak = async (i, text) => {
+  const say = msg => { if (shown.current !== msg) { shown.current = msg; setInfo(msg); } };
+  const speak = async (i, text, auto = false) => {
     if (!API_URL) return;
-    const wasMe = playing === i;
-    stopNow(); setPlaying(-1);
-    if (wasMe) return;
-    setPlaying(i);
+    const wasMe = playingRef.current === i;
+    stopNow();
+    if (wasMe && !auto) return;          // 鳴っている声をもう一度押したら止めるだけ
+    const my = ++token.current;
+    mark(i);
     try {
       if (!audioModeSet) { audioModeSet = true; try { await setAudioModeAsync({ playsInSilentMode: true }); } catch {} }
       const r = await api("/tts", { userId, charNo, text, as: "url" });
+      if (my !== token.current) return;  // 待っている間に別の声が始まった・止められた
       if (!r.url) {
-        setInfo(r.error === "pass_required" ? "声のお試しは1日3回まで。部員パスなら毎日たっぷり聞けます。"
-          : r.error === "tts_limit" ? "今日の声はここまで。また明日聞いてね！"
-          : r.error === "tts_not_ready" ? "声はただいま準備中です。もう少し待っててね。"
-          : "声をうまく出せませんでした。少し待ってからもう一度押してください。");
-        setPlaying(-1); return;
+        mark(-1);
+        if (r.error === "pass_required") say("声のお試しは1日3回まで。部員パスなら毎日たっぷり聞けます。");
+        else if (r.error === "tts_limit") say("今日の声はここまで。また明日聞いてね！");
+        else if (r.error === "tts_resting" || r.error === "tts_not_ready") say("いまは声がお休み中です。文字ではそのまま話せます。");
+        else if (!auto) setInfo("声をうまく出せませんでした。少し待ってからもう一度押してください。");
+        return;
       }
-      const p = createAudioPlayer(API_URL + r.url); player.current = p;
-      p.addListener("playbackStatusUpdate", st => { if (st.didJustFinish) { setPlaying(-1); stopNow(); } });
+      const p = createAudioPlayer(API_URL + r.url);
+      if (my !== token.current) { try { p.remove(); } catch {} return; }
+      player.current = p;
+      p.addListener("playbackStatusUpdate", st => { if (st.didJustFinish && my === token.current) stopNow(); });
       p.play();
-    } catch { setPlaying(-1); }
+    } catch { if (my === token.current) mark(-1); }
   };
-  return { can: !!API_URL, playing, speak };
+  return { can: !!API_URL, playing, speak, stop: stopNow };
 }
 
 function Chat({ userId, user, char: c, status, setStatus, onBack }) {
@@ -316,20 +327,24 @@ function Chat({ userId, user, char: c, status, setStatus, onBack }) {
   const [busy, setBusy] = useState(false);
   const [info, setInfo] = useState("");
   const listRef = useRef(null);
+  const inputRef = useRef(null);
   const key = `talk:${c.n}`;
   const speaker = useSpeaker(userId, c.n, setInfo);
   const voice = useVoiceInput(t => setText(prev => (prev ? prev + " " : "") + t));
 
   useEffect(() => { (async () => setMsgs(await store.get(key, [{ role: "assistant", content: `${c.name}です。来てくれてありがとう！` }])))(); }, [c.n]);
   useEffect(() => { store.set(key, msgs.slice(-60)); setTimeout(() => listRef.current?.scrollToEnd?.({ animated: true }), 50); }, [msgs]);
+  // キーボードが出たら最新の吹き出しが見えるように下まで送る
+  useEffect(() => { const sub = Keyboard.addListener("keyboardDidShow", () => setTimeout(() => listRef.current?.scrollToEnd?.({ animated: true }), 50)); return () => sub.remove(); }, []);
 
   const go = async () => {
-    const t = text.trim(); if (!t || busy) return;
+    const t = text.replace(/\s+/g, " ").trim(); if (!t || busy) return;
+    inputRef.current?.clear?.();
     const next = [...msgs, { role: "user", content: t }];
     setMsgs(next); setText(""); setBusy(true); setInfo("");
     try {
       const r = await send(userId, c.n, next, user);
-      if (r.ok) { setMsgs([...next, { role: "assistant", content: r.reply }]); if (r.status) setStatus(r.status); }
+      if (r.ok) { setMsgs([...next, { role: "assistant", content: r.reply }]); if (r.status) setStatus(r.status); speaker.speak(next.length, r.reply, true); }
       else if (r.error === "limit") setInfo("今日はここまで。また明日話そうね！（部員パスなら1日300回）");
       else if (r.error === "pass_required") setInfo("無料で話せるのは推しの子だけです。部員パスで誰とでも話せます。");
       else setInfo("うまく届きませんでした。少し待ってからもう一度送ってください。");
@@ -342,8 +357,8 @@ function Chat({ userId, user, char: c, status, setStatus, onBack }) {
   };
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-      <Header title={c.name} onBack={onBack} />
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding" keyboardVerticalOffset={0}>
+      <Header title={c.name} onBack={() => { speaker.stop(); onBack(); }} />
       <Text style={s.aiNote}>AIが演じる{c.name}と話しています · 残り {status.left}/{status.limit} 回</Text>
       <FlatList ref={listRef} data={msgs} keyExtractor={(_, i) => String(i)} contentContainerStyle={{ padding: 12 }}
         renderItem={({ item: m, index: i }) => m.role === "user"
@@ -357,7 +372,7 @@ function Chat({ userId, user, char: c, status, setStatus, onBack }) {
       {info ? <Text style={s.notice}>{info}</Text> : null}
       <View style={s.inputRow}>
         {voice.can ? <Pressable onPress={voice.on ? voice.stop : voice.start} style={[s.micBtn, voice.on && { backgroundColor: C.pink }]} accessibilityLabel={voice.on ? "声の入力を止める" : "声で入力する"}><Text style={[s.micTx, voice.on && { color: "#fff" }]}>{voice.on ? "■" : "🎤"}</Text></Pressable> : null}
-        <TextInput value={text} onChangeText={setText} placeholder={voice.on ? "聞いています…" : "メッセージ"} style={s.input} maxLength={400} multiline placeholderTextColor={C.sub} />
+        <TextInput ref={inputRef} value={text} onChangeText={t => setText(t.replace(/\n/g, ""))} placeholder={voice.on ? "聞いています…" : "メッセージ"} style={s.input} maxLength={400} returnKeyType="send" submitBehavior="submit" onSubmitEditing={go} placeholderTextColor={C.sub} />
         <Pressable style={[s.sendBtn, (!text.trim() || busy) && { opacity: 0.4 }]} onPress={go} accessibilityLabel="送る"><Text style={s.btnTx}>送る</Text></Pressable>
       </View>
       <Text style={s.noteSmall}>気になる返事は長押しで報告できます</Text>

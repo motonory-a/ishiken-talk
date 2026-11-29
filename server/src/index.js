@@ -191,23 +191,49 @@ async function tts(env, body) {
   const limit = pass ? TTS_PASS : Number(env.TTS_TRIAL || 0);
   const key = `tts:${userId}:${jstDay()}`;
   const used = Number((await env.KV.get(key)) || 0);
-  if (used >= limit) return json({ error: pass ? "tts_limit" : "pass_required", reason: "voice", left: 0 }, pass ? 429 : 402);
 
-  const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${await voiceOf(env, p.n)}?output_format=mp3_44100_64`, {
-    method: "POST",
-    headers: { "xi-api-key": env.ELEVENLABS_API_KEY, "content-type": "application/json", accept: "audio/mpeg" },
-    body: JSON.stringify({ text: say, model_id: env.ELEVEN_MODEL || TTS_MODEL, language_code: "ja", voice_settings: { stability: 0.5, similarity_boost: 0.75 } })
-  });
-  if (!res.ok) return json({ error: "tts_error", code: res.status }, 502);
-  await env.KV.put(key, String(used + 1), { expirationTtl: 60 * 60 * 48 });
-  const left = limit - used - 1;
-  // アプリ版：音声を10分だけ置いて、その場所を返す（Web版・iPhone・Androidで同じ再生方法にする）
-  if (body.as === "url") {
-    const id = crypto.randomUUID().replace(/-/g, "");
-    await env.KV.put(`audio:${id}`, await res.arrayBuffer(), { expirationTtl: 600 });
-    return json({ url: `/a/${id}.mp3`, left });
+  // 同じキャラの同じセリフは作り直さず、保存した声を使い回す（あいさつなど）。使い回しは回数に数えない
+  const voiceId = await voiceOf(env, p.n);
+  const model = env.ELEVEN_MODEL || TTS_MODEL;
+  const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${voiceId}|${model}|${say}`)))].slice(0, 16).map(b => b.toString(16).padStart(2, "0")).join("");
+  let buf = await env.KV.get(`vcache:${hash}`, "arrayBuffer");
+  let counted = false;
+  if (!buf) {
+    if (used >= limit) return json({ error: pass ? "tts_limit" : "pass_required", reason: "voice", left: 0 }, pass ? 429 : 402);
+    if ((await env.KV.get("voice:resting")) === "1") return json({ error: "tts_resting" }, 503);
+    const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=mp3_44100_64`, {
+      method: "POST",
+      headers: { "xi-api-key": env.ELEVENLABS_API_KEY, "content-type": "application/json", accept: "audio/mpeg" },
+      body: JSON.stringify({ text: say, model_id: model, language_code: "ja", voice_settings: { stability: 0.5, similarity_boost: 0.75 } })
+    });
+    if (!res.ok) {
+      // 使い切り・支払いの問題なら、しばらく声をお休みにする（文字の会話は止めない）
+      if (res.status === 401 || res.status === 402) { await env.KV.put("voice:resting", "1", { expirationTtl: 60 * 30 }); return json({ error: "tts_resting" }, 503); }
+      return json({ error: "tts_error", code: res.status }, 502);
+    }
+    buf = await res.arrayBuffer();
+    await env.KV.put(`vcache:${hash}`, buf, { expirationTtl: 60 * 60 * 24 * 30 });
+    await env.KV.put(key, String(used + 1), { expirationTtl: 60 * 60 * 48 });
+    counted = true;
   }
-  return new Response(res.body, { headers: { "content-type": "audio/mpeg", "access-control-allow-origin": "*", "access-control-expose-headers": "x-tts-left", "x-tts-left": String(left) } });
+  const left = Math.max(0, limit - used - (counted ? 1 : 0));
+  if (body.as === "url") return json({ url: `/v/${hash}.mp3`, left });
+  return new Response(buf, { headers: { "content-type": "audio/mpeg", "access-control-allow-origin": "*", "access-control-expose-headers": "x-tts-left", "x-tts-left": String(left) } });
+}
+
+// 声の残り（ElevenLabsの今月の残り文字数）。1時間ごとに確かめて覚えておく
+async function voiceLeft(env) {
+  const cached = await env.KV.get("voice:left");
+  if (cached) return JSON.parse(cached);
+  if (!env.ELEVENLABS_API_KEY) return { error: "tts_not_ready" };
+  const r = await fetch("https://api.elevenlabs.io/v1/user/subscription", { headers: { "xi-api-key": env.ELEVENLABS_API_KEY } });
+  if (!r.ok) return { error: "check_failed", code: r.status };
+  const d = await r.json();
+  const out = { tier: d.tier, used: d.character_count, limit: d.character_limit, left: d.character_limit - d.character_count,
+    resetUnix: d.next_character_count_reset_unix, canExtend: d.can_extend_character_limit, allowedToExtend: d.allowed_to_extend_character_limit,
+    usageBased: d.max_character_limit_extension ?? null, checked: new Date().toISOString() };
+  await env.KV.put("voice:left", JSON.stringify(out), { expirationTtl: 60 * 60 });
+  return out;
 }
 
 // 部員パスの状態を RevenueCat に直接確かめる（購入・復元の直後にアプリが呼ぶ）
@@ -300,6 +326,11 @@ export default {
       }
       if (req.method === "GET" && url.pathname === "/voices") return trialPage();
       { const m = url.pathname.match(/^\/voices\/(\d)\/(\d)\.mp3$/); if (req.method === "GET" && m) return await trialAudio(env, Number(m[1]), Number(m[2])); }
+      if (req.method === "GET" && /^\/v\/[0-9a-f]{32}\.mp3$/.test(url.pathname)) {
+        const buf = await env.KV.get(`vcache:${url.pathname.slice(3, 35)}`, "arrayBuffer");
+        return buf ? new Response(buf, { headers: { "content-type": "audio/mpeg", "access-control-allow-origin": "*", "cache-control": "public, max-age=86400" } }) : json({ error: "gone" }, 404);
+      }
+      if (req.method === "GET" && url.pathname === "/voice-left") return json(await voiceLeft(env));
       if (url.pathname === "/health") return json({ ok: true, name: "ishiken-talk" });
       return json({ error: "not_found" }, 404);
     } catch (e) {
