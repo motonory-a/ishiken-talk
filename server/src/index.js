@@ -309,6 +309,52 @@ function trialPage() {
 <h1>いしけん！ 短編アニメ用 声の聞き比べ</h1><p><small>同じセリフを3つの声で読んでいます（ElevenLabs・高品質モデル）。気に入った声を A・B・C で教えてください。最初の再生は作るのに数秒かかります。</small></p>${rows}</html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
 }
 
+// 発音を直す聞き比べ(2026-11-29 アッキーがルチカA・アメリアA・ロゼAを選択)。直す前と直した後を同じ声で並べる
+const FIX_SET = { stability: 0.62, similarity_boost: 0.8, style: 0.05, use_speaker_boost: true };
+const VOICE_FIX = [
+  { name: "ルチカ（Sakuya）", id: "8kgj5469z1URcH4MB2G4",
+    before: "おはよう。今日も、ばっちり決まってるでしょ？ …ほんとはね、ちょっとだけ、寝ぐせと戦ってたの。",
+    after: "おはよう！ きょうも、ばっちり、きまってるでしょ？ ほんとはね。ちょっとだけ、ねぐせと、たたかってたの。" },
+  { name: "アメリア（Yuki）", id: "JTlYtJrcTzPC71hMLOxo",
+    before: "…あ、来てくれたんだ。べつに、待ってたわけじゃ、ないけど。…うん、ちょっとだけ、うれしい。",
+    after: "あ、きてくれたんだ。べつに、まってたわけじゃ、ないけど。うん。ちょっとだけ、うれしい。" },
+  { name: "ロゼ（Sameno）", id: "hMK7c1GPJmptCzI4bQIu",
+    before: "あら、手が冷たいですね！ いますぐ、あったかいお茶をいれますから、そこに座っててくださいね。",
+    after: "あら、手がつめたいですね！ いますぐ、あったかいおちゃを、いれますから。そこに、すわっててくださいね。" }
+];
+const FIX_VARIANTS = [
+  ["直す前（いまの読み方）", "eleven_multilingual_v2", "before", { stability: 0.45, similarity_boost: 0.75, style: 0.2 }],
+  ["直した後① 読み方を直したセリフ＋落ち着いた読み", "eleven_multilingual_v2", "after", FIX_SET],
+  ["直した後② ①＋最新モデル(v3)", "eleven_v3", "after", { stability: 0.5, similarity_boost: 0.8 }],
+  ["直した後③ ①＋速いモデル(アプリと同じ)", "eleven_flash_v2_5", "after", FIX_SET]
+];
+async function fixAudio(env, i, j) {
+  const c = VOICE_FIX[i], v = FIX_VARIANTS[j];
+  if (!c || !v) return json({ error: "not_found" }, 404);
+  const text = c[v[2]];
+  const key = `vfix:${v[1]}:${c.id}:${j}:${text.length}`;
+  let buf = await env.KV.get(key, "arrayBuffer");
+  if (!buf) {
+    if (!env.ELEVENLABS_API_KEY) return json({ error: "tts_not_ready" }, 503);
+    const body = { text, model_id: v[1], voice_settings: v[3] };
+    if (v[1] !== "eleven_v3") body.language_code = "ja";
+    const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${c.id}?output_format=mp3_44100_128`, {
+      method: "POST", headers: { "xi-api-key": env.ELEVENLABS_API_KEY, "content-type": "application/json", accept: "audio/mpeg" }, body: JSON.stringify(body) });
+    if (!res.ok) return json({ error: "tts_error", code: res.status, detail: (await res.text()).slice(0, 300) }, 502);
+    buf = await res.arrayBuffer();
+    await env.KV.put(key, buf, { expirationTtl: 60 * 60 * 24 * 30 });
+  }
+  return new Response(buf, { headers: { "content-type": "audio/mpeg", "cache-control": "public, max-age=86400" } });
+}
+function fixPage() {
+  const esc = s => s.replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const rows = VOICE_FIX.map((c, i) => `<section><h2>${esc(c.name)}</h2><p class="t">直す前のセリフ：「${esc(c.before)}」<br>直した後のセリフ：「${esc(c.after)}」</p>` +
+    FIX_VARIANTS.map((v, j) => `<div class="v"><span>${esc(v[0])}</span><audio controls preload="none" src="/voices2/${i}/${j}.mp3"></audio></div>`).join("") + `</section>`).join("");
+  return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>いしけん 発音の直し 聞き比べ</title>
+<style>body{font-family:sans-serif;max-width:640px;margin:0 auto;padding:16px;background:#faf7ff;color:#333}h1{font-size:20px}h2{font-size:17px;margin:0 0 6px}section{background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0001}.t{color:#555;font-size:13px}.v{margin:10px 0}.v span{display:block;font-weight:bold;font-size:14px;margin-bottom:4px}audio{width:100%}small{color:#777}</style>
+<h1>いしけん！ 声の発音 直す前／直した後</h1><p><small>選んでもらったA（ルチカ・アメリア・ロゼ）の声で、同じ内容を読み比べています。いちばん自然な番号を教えてください。最初の再生は作るのに数秒かかります。</small></p>${rows}</html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -325,6 +371,8 @@ export default {
         return buf ? new Response(buf, { headers: { "content-type": "audio/mpeg", "access-control-allow-origin": "*", "cache-control": "private, max-age=600" } }) : json({ error: "gone" }, 404);
       }
       if (req.method === "GET" && url.pathname === "/voices") return trialPage();
+      if (req.method === "GET" && url.pathname === "/voices2") return fixPage();
+      { const m = url.pathname.match(/^\/voices2\/(\d)\/(\d)\.mp3$/); if (req.method === "GET" && m) return await fixAudio(env, Number(m[1]), Number(m[2])); }
       { const m = url.pathname.match(/^\/voices\/(\d)\/(\d)\.mp3$/); if (req.method === "GET" && m) return await trialAudio(env, Number(m[1]), Number(m[2])); }
       if (req.method === "GET" && /^\/v\/[0-9a-f]{32}\.mp3$/.test(url.pathname)) {
         const buf = await env.KV.get(`vcache:${url.pathname.slice(3, 35)}`, "arrayBuffer");
