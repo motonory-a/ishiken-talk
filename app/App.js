@@ -2,7 +2,7 @@ import { createAudioPlayer, setAudioModeAsync } from "expo-audio";
 import Purchases from "react-native-purchases";
 import * as Notifications from "expo-notifications";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Image, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { FlatList, Image, Keyboard, Linking, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import CHARS from "./src/chars";
@@ -41,7 +41,7 @@ async function send(userId, charNo, messages, user) {
   return { ok: true, reply: `（お試しモード）${callOf(user)}、${c.name}だよ。サーバーにつなぐと、ここに本物の返事が届くよ。`, status: { left: 10 - demo.used, limit: 10, pass: false, oshi: demo.oshi } };
 }
 
-// 朝7:30の「おはよう」通知（スマホの中で予約する。サーバーは使わない）
+// 毎日決まった時刻のあいさつ通知（スマホの中で予約する。サーバーは使わない）。時刻は利用者が選ぶ（初期は7:30）
 const CAN_NOTIFY = Platform.OS !== "web";
 const MORNING = [
   "{c}、おはよう！今日も部室で待ってるね",
@@ -55,19 +55,37 @@ const MORNING = [
   "{c}、今日もいってらっしゃい。帰ってきたらまた話そうね",
   "おはよう、{c}。朝ごはん、ちゃんと食べた？"
 ];
+const NOON = [
+  "{c}、こんにちは！お昼ごはん、何食べた？",
+  "{c}、ひと休みしてる？ちょっとだけ話そうよ",
+  "こんにちは、{c}。午後もいっしょにがんばろうね",
+  "{c}、部室でお茶いれたよ。話しに来ない？",
+  "こんにちは！{c}の今日の調子、聞かせてほしいな"
+];
+const NIGHT = [
+  "{c}、今日もおつかれさま！どんな一日だった？",
+  "おかえり、{c}。部室で待ってたよ",
+  "{c}、今日のこと、少しだけ聞かせて？",
+  "おつかれさま、{c}。ゆっくり休んでね",
+  "{c}、寝る前にちょっとだけ話そうよ"
+];
+const TIMES = [[7, 0], [7, 30], [8, 0], [12, 0], [18, 0], [21, 0], [22, 0]];
+const hm = t => `${t[0]}:${String(t[1]).padStart(2, "0")}`;
+const linesFor = h => (h < 11 ? MORNING : h < 17 ? NOON : NIGHT);
 if (CAN_NOTIFY) Notifications.setNotificationHandler({ handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }) });
-async function scheduleMorning(on, char, user) {
+async function scheduleMorning(on, char, user, time = [7, 30]) {
   if (!CAN_NOTIFY) return false;
   await Notifications.cancelAllScheduledNotificationsAsync();
   if (!on || !char) return true;
-  if (Platform.OS === "android") await Notifications.setNotificationChannelAsync("morning", { name: "朝のおはよう", importance: Notifications.AndroidImportance.DEFAULT });
+  if (Platform.OS === "android") await Notifications.setNotificationChannelAsync("morning", { name: "部員からのあいさつ", importance: Notifications.AndroidImportance.DEFAULT });
   const perm = await Notifications.requestPermissionsAsync();
   if (!perm.granted && perm.status !== "granted") return false;
   const call = callOf(user); const now = new Date();
   for (let d = 0; d < 14; d++) {          // 2週間分を毎日ちがう言葉で予約（アプリを開くたびに予約し直す）
-    const t = new Date(now); t.setDate(now.getDate() + d); t.setHours(7, 30, 0, 0);
+    const t = new Date(now); t.setDate(now.getDate() + d); t.setHours(time[0], time[1], 0, 0);
     if (t <= now) continue;
-    const line = MORNING[(t.getDate() + char.n) % MORNING.length].replace("{c}", call);
+    const L = linesFor(time[0]);
+    const line = L[(t.getDate() + char.n) % L.length].replace("{c}", call);
     await Notifications.scheduleNotificationAsync({ content: { title: char.name, body: line, data: { charNo: char.n } }, trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: t, channelId: "morning" } });
   }
   return true;
@@ -127,8 +145,10 @@ export default function App() {
 
   const pass = usePass(userId, setStatus);
   const [morning, setMorning] = useState(false);
-  useEffect(() => { (async () => setMorning(await store.get("morning", false)))(); }, []);
-  useEffect(() => { if (oshi) scheduleMorning(morning, BY.get(oshi), user).catch(() => {}); }, [morning, oshi, user.name, user.style]);
+  const [mTime, setMTime] = useState([7, 30]);
+  useEffect(() => { (async () => { setMorning(await store.get("morning", false)); setMTime(await store.get("morningTime", [7, 30])); })(); }, []);
+  useEffect(() => { if (oshi) scheduleMorning(morning, BY.get(oshi), user, mTime).catch(() => {}); }, [morning, oshi, user.name, user.style, mTime[0], mTime[1]]);
+  const pickTime = async t => { setMTime(t); await store.set("morningTime", t); if (!morning) { const ok = await scheduleMorning(true, oshi && BY.get(oshi), user, t).catch(() => false); setMorning(ok); await store.set("morning", ok); } };
   useEffect(() => {
     if (!CAN_NOTIFY) return;
     const sub = Notifications.addNotificationResponseReceivedListener(r => {
@@ -139,14 +159,14 @@ export default function App() {
   }, []);
   const toggleMorning = async () => {
     const next = !morning;
-    const ok = await scheduleMorning(next, oshi && BY.get(oshi), user).catch(() => false);
+    const ok = await scheduleMorning(next, oshi && BY.get(oshi), user, mTime).catch(() => false);
     const v = next && ok; setMorning(v); await store.set("morning", v);
   };
   if (!userId) return <SafeAreaView style={s.wrap} />;
   return (
     <SafeAreaView style={s.wrap}>
       <StatusBar style="dark" />
-      {screen === "home" && <Home userId={userId} pass={pass} morning={morning} onMorning={toggleMorning} oshi={oshi} status={status} user={user} onUser={saveUser} onTalk={n => { setTalk(n); setScreen("chat"); }} onPick={() => setScreen("pick")} />}
+      {screen === "home" && <Home userId={userId} pass={pass} morning={morning} onMorning={toggleMorning} mTime={mTime} onTime={pickTime} oshi={oshi} status={status} user={user} onUser={saveUser} onTalk={n => { setTalk(n); setScreen("chat"); }} onPick={() => setScreen("pick")} />}
       {screen === "pick" && <Pick status={status} oshi={oshi} onBack={() => setScreen("home")} onChoose={choose} />}
       {screen === "chat" && talk && <Chat userId={userId} user={user} char={BY.get(talk)} status={status} setStatus={setStatus} onBack={() => setScreen("home")} />}
     </SafeAreaView>
@@ -163,7 +183,7 @@ function Header({ title, onBack }) {
   );
 }
 
-function Home({ userId, pass, morning, onMorning, oshi, status, user, onUser, onTalk, onPick }) {
+function Home({ userId, pass, morning, onMorning, mTime, onTime, oshi, status, user, onUser, onTalk, onPick }) {
   const c = oshi && BY.get(oshi);
   return (
     <ScrollView contentContainerStyle={s.pad}>
@@ -196,8 +216,9 @@ function Home({ userId, pass, morning, onMorning, oshi, status, user, onUser, on
       </View>
       {CAN_NOTIFY && c ? (
         <View style={s.card}>
-          <Text style={s.kicker}>朝のおはよう</Text>
-          <Text style={s.body}>毎朝7:30に、{c.name}から「おはよう」が届きます。</Text>
+          <Text style={s.kicker}>{c.name}からのあいさつ</Text>
+          <Text style={s.body}>毎日 {hm(mTime)} に、{c.name}から声かけが届きます。</Text>
+          <TimeChooser value={mTime} onChange={onTime} />
           <Pressable onPress={onMorning} style={[s.btn, morning ? s.btnGhost : { backgroundColor: C.pink }]} accessibilityRole="switch" accessibilityState={{ checked: morning }}>
             <Text style={[s.btnTx, morning && { color: C.pri }]}>{morning ? "受け取っています（押すと止める）" : "受け取る"}</Text>
           </Pressable>
@@ -235,6 +256,41 @@ function Home({ userId, pass, morning, onMorning, oshi, status, user, onUser, on
       </View>
       <Text style={s.idTx}>お問い合わせ用の番号：{userId ? userId.slice(-8) : "—"}</Text>
     </ScrollView>
+  );
+}
+
+// 時刻は、よく使う時刻のボタンから選ぶ。細かく決めたいときは「ほかの時刻」で時・分を ▲▼ で合わせて「決定」
+function TimeChooser({ value, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [h, setH] = useState(value[0]); const [m, setM] = useState(value[1]);
+  const same = t => t[0] === value[0] && t[1] === value[1];
+  const custom = !TIMES.some(same);
+  const Step = ({ label, onUp, onDown, text }) => (
+    <View style={s.stepCol}>
+      <Pressable onPress={onUp} style={s.stepBtn} accessibilityLabel={`${label}を増やす`}><Text style={s.stepTx}>▲</Text></Pressable>
+      <Text style={s.stepVal}>{text}</Text>
+      <Pressable onPress={onDown} style={s.stepBtn} accessibilityLabel={`${label}を減らす`}><Text style={s.stepTx}>▼</Text></Pressable>
+    </View>);
+  return (
+    <View>
+      <View style={s.chips}>
+        {TIMES.map(t => (
+          <Pressable key={hm(t)} onPress={() => { setOpen(false); onChange(t); }} style={[s.timeChip, same(t) && s.chipOn]} accessibilityState={{ selected: same(t) }}>
+            <Text style={[s.timeTx, same(t) && { color: "#fff" }]}>{hm(t)}</Text>
+          </Pressable>))}
+        <Pressable onPress={() => { setH(value[0]); setM(value[1] - (value[1] % 5)); setOpen(!open); }} style={[s.timeChip, custom && s.chipOn]}>
+          <Text style={[s.timeTx, custom && { color: "#fff" }]}>{custom ? hm(value) : "ほかの時刻"}</Text>
+        </Pressable>
+      </View>
+      {open ? (
+        <View style={s.stepBox}>
+          <View style={s.stepRow}>
+            <Step label="時" text={`${h}時`} onUp={() => setH((h + 1) % 24)} onDown={() => setH((h + 23) % 24)} />
+            <Step label="分" text={`${String(m).padStart(2, "0")}分`} onUp={() => setM((m + 5) % 60)} onDown={() => setM((m + 55) % 60)} />
+          </View>
+          <Pressable style={s.btn} onPress={() => { setOpen(false); onChange([h, m]); }}><Text style={s.btnTx}>{h}:{String(m).padStart(2, "0")} に決定</Text></Pressable>
+        </View>) : null}
+    </View>
   );
 }
 
@@ -334,8 +390,20 @@ function Chat({ userId, user, char: c, status, setStatus, onBack }) {
 
   useEffect(() => { (async () => setMsgs(await store.get(key, [{ role: "assistant", content: `${c.name}です。来てくれてありがとう！` }])))(); }, [c.n]);
   useEffect(() => { store.set(key, msgs.slice(-60)); setTimeout(() => listRef.current?.scrollToEnd?.({ animated: true }), 50); }, [msgs]);
-  // キーボードが出たら最新の吹き出しが見えるように下まで送る
-  useEffect(() => { const sub = Keyboard.addListener("keyboardDidShow", () => setTimeout(() => listRef.current?.scrollToEnd?.({ animated: true }), 50)); return () => sub.remove(); }, []);
+  // キーボード対策：Android(全画面表示)では画面が縮まないので、キーボードの高さ分だけ下を空けて入力欄をすぐ上に出す。
+  // 端末側で画面が縮んだ場合は、その分を差し引いて二重に空けない。最新の吹き出しが見えるよう下まで送る
+  const [kb, setKb] = useState(0);
+  const full = useRef(0); const [cur, setCur] = useState(0);
+  useEffect(() => {
+    const showEv = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEv = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const a = Keyboard.addListener(showEv, e => { setKb(e?.endCoordinates?.height || 0); setTimeout(() => listRef.current?.scrollToEnd?.({ animated: true }), 80); });
+    const b = Keyboard.addListener(hideEv, () => setKb(0));
+    return () => { a.remove(); b.remove(); };
+  }, []);
+  const onLay = e => { const h = e.nativeEvent.layout.height; if (!kb || !full.current) full.current = Math.max(full.current, h); setCur(h); };
+  const shrunk = full.current && cur ? Math.max(0, full.current - cur) : 0;
+  const padBottom = Platform.OS === "web" ? 0 : Math.max(0, kb - shrunk);
 
   const go = async () => {
     const t = text.replace(/\s+/g, " ").trim(); if (!t || busy) return;
@@ -357,7 +425,7 @@ function Chat({ userId, user, char: c, status, setStatus, onBack }) {
   };
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding" keyboardVerticalOffset={0}>
+    <View style={{ flex: 1, paddingBottom: padBottom }} onLayout={onLay}>
       <Header title={c.name} onBack={() => { speaker.stop(); onBack(); }} />
       <Text style={s.aiNote}>AIが演じる{c.name}と話しています · 残り {status.left}/{status.limit} 回</Text>
       <FlatList ref={listRef} data={msgs} keyExtractor={(_, i) => String(i)} contentContainerStyle={{ padding: 12 }}
@@ -372,11 +440,11 @@ function Chat({ userId, user, char: c, status, setStatus, onBack }) {
       {info ? <Text style={s.notice}>{info}</Text> : null}
       <View style={s.inputRow}>
         {voice.can ? <Pressable onPress={voice.on ? voice.stop : voice.start} style={[s.micBtn, voice.on && { backgroundColor: C.pink }]} accessibilityLabel={voice.on ? "声の入力を止める" : "声で入力する"}><Text style={[s.micTx, voice.on && { color: "#fff" }]}>{voice.on ? "■" : "🎤"}</Text></Pressable> : null}
-        <TextInput ref={inputRef} value={text} onChangeText={t => setText(t.replace(/\n/g, ""))} placeholder={voice.on ? "聞いています…" : "メッセージ"} style={s.input} maxLength={400} returnKeyType="send" submitBehavior="submit" onSubmitEditing={go} placeholderTextColor={C.sub} />
+        <TextInput ref={inputRef} value={text} onChangeText={t => setText(t.replace(/\n/g, ""))} placeholder={voice.on ? "聞いています…" : "メッセージ"} style={s.input} maxLength={400} multiline returnKeyType="send" onFocus={() => setTimeout(() => listRef.current?.scrollToEnd?.({ animated: true }), 300)} submitBehavior="submit" onSubmitEditing={go} placeholderTextColor={C.sub} />
         <Pressable style={[s.sendBtn, (!text.trim() || busy) && { opacity: 0.4 }]} onPress={go} accessibilityLabel="送る"><Text style={s.btnTx}>送る</Text></Pressable>
       </View>
       <Text style={s.noteSmall}>気になる返事は長押しで報告できます</Text>
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -422,8 +490,16 @@ const s = StyleSheet.create({
   herTx: { color: C.ink, fontSize: 15, lineHeight: 22 },
   meTx: { color: "#fff", fontSize: 15, lineHeight: 22 },
   typing: { marginLeft: 16, color: C.sub, fontSize: 12 },
-  inputRow: { flexDirection: "row", padding: 8, gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.card },
-  input: { flex: 1, minHeight: 44, maxHeight: 120, borderRadius: 22, borderWidth: 1, borderColor: C.line, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16, color: C.ink },
+  inputRow: { flexDirection: "row", alignItems: "flex-end", padding: 8, gap: 8, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.card },
+  timeChip: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 20, borderWidth: 1, borderColor: C.line, backgroundColor: "#fff", minWidth: 64, alignItems: "center" },
+  timeTx: { fontSize: 16, color: C.ink, fontWeight: "600" },
+  stepBox: { marginTop: 10, padding: 12, borderRadius: 14, backgroundColor: C.bg },
+  stepRow: { flexDirection: "row", justifyContent: "center", gap: 28 },
+  stepCol: { alignItems: "center" },
+  stepBtn: { width: 64, height: 48, borderRadius: 12, backgroundColor: "#fff", borderWidth: 1, borderColor: C.line, alignItems: "center", justifyContent: "center" },
+  stepTx: { fontSize: 20, color: C.pri },
+  stepVal: { fontSize: 28, fontWeight: "700", color: C.ink, marginVertical: 6 },
+  input: { flex: 1, minHeight: 44, maxHeight: 120, textAlignVertical: "center", borderRadius: 22, borderWidth: 1, borderColor: C.line, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16, color: C.ink },
   nameInput: { marginTop: 10, backgroundColor: C.bg, borderRadius: 14, borderWidth: 1, borderColor: C.line, paddingHorizontal: 14, height: 46, fontSize: 16, color: C.ink },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10, justifyContent: "center" },
   chip: { paddingHorizontal: 14, minHeight: 40, justifyContent: "center", borderRadius: 999, borderWidth: 1.5, borderColor: C.pri },
