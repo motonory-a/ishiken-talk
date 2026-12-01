@@ -4,12 +4,24 @@
 import PERSONAS from "./personas.json";
 
 const MODEL = "claude-haiku-5-5";
-const LIMIT_FREE = 10;      // 無料：1日10回
-const LIMIT_PASS = 300;     // 部員パス：1日300回
+// 回数はアプリに書き込まず、ここ（wrangler.toml の [vars] で上書きできる）から /plans で配る
+const DEFAULTS = { CHAT_FREE: 5, CHAT_PASS: 300, CHAT_SPECIAL: 300, TTS_FREE: 0, TTS_PASS: 30, TTS_SPECIAL: 100, BOND_PASS: 1, BOND_SPECIAL: 2 };
+const num = (env, k) => { const v = Number(env[k]); return Number.isFinite(v) && env[k] !== undefined && env[k] !== "" ? v : DEFAULTS[k]; };
+function plans(env) {
+  return {
+    free: { chat: num(env, "CHAT_FREE"), voice: num(env, "TTS_FREE"), bond: 1, anyChar: false },
+    pass: { chat: num(env, "CHAT_PASS"), voice: num(env, "TTS_PASS"), bond: num(env, "BOND_PASS"), anyChar: true },
+    special: { chat: num(env, "CHAT_SPECIAL"), voice: num(env, "TTS_SPECIAL"), bond: num(env, "BOND_SPECIAL"), anyChar: true }
+  };
+}
+// 会員の段階。KV pass:{id} は "1"/"pass"=部員パス、"special"=特別部員
+async function tierOf(env, userId) {
+  const v = await env.KV.get(`pass:${userId}`);
+  return v === "special" ? "special" : v === "1" || v === "pass" ? "pass" : "free";
+}
 const MAX_HISTORY = 20;     // AIに渡す直近の会話の数
 const MAX_USER_CHARS = 400; // 1回のメッセージの長さ上限
-// 声（ElevenLabs）：部員パスの特典。無料の人は1日 TTS_TRIAL 回だけお試し
-const TTS_PASS = 100;       // 部員パス：1日100回
+// 声（ElevenLabs）：部員パス・特別部員の特典。無料は声なし（回数は plans() から）
 const TTS_MAX_CHARS = 200;  // 1回に読み上げる長さ上限
 const TTS_MODEL = "eleven_flash_v2_5";
 // 基本の6人の声（ElevenLabsの声ID）。KVの "voices" に {"1":"声ID",…,"default":"声ID"} を入れると差し替わる
@@ -106,12 +118,28 @@ function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "access-control-allow-headers": "content-type" } });
 }
 
-async function status(env, userId) {
-  const pass = (await env.KV.get(`pass:${userId}`)) === "1";
+async function status(env, userId, charNo) {
+  const tier = await tierOf(env, userId);
+  const pl = plans(env)[tier];
+  const pass = tier !== "free";
   const used = Number((await env.KV.get(`count:${userId}:${jstDay()}`)) || 0);
+  const vused = Number((await env.KV.get(`tts:${userId}:${jstDay()}`)) || 0);
   const oshi = Number((await env.KV.get(`oshi:${userId}`)) || 0) || null;
-  const limit = pass ? LIMIT_PASS : LIMIT_FREE;
-  return { pass, used, limit, left: Math.max(0, limit - used), oshi };
+  const limit = pl.chat;
+  const out = { tier, pass, special: tier === "special", used, limit, left: Math.max(0, limit - used), voiceLimit: pl.voice, voiceLeft: Math.max(0, pl.voice - vused), oshi };
+  if (charNo) out.bond = await bondOf(env, userId, charNo);
+  return out;
+}
+
+// 仲良し度：話すほどキャラごとに貯まる。特別部員は早く貯まる。レベルは 0,10,30,60,100,150,… ポイントで上がる
+const BOND_STEPS = [0, 10, 30, 60, 100, 150, 210, 280, 360, 450];
+function bondLevel(pt) {
+  let lv = 1; for (let i = 1; i < BOND_STEPS.length; i++) if (pt >= BOND_STEPS[i]) lv = i + 1;
+  const next = BOND_STEPS[lv] ?? null;
+  return { pt, lv, next, max: next === null };
+}
+async function bondOf(env, userId, charNo) {
+  return bondLevel(Number((await env.KV.get(`bond:${userId}:${charNo}`)) || 0));
 }
 
 async function chat(env, body) {
@@ -125,7 +153,7 @@ async function chat(env, body) {
   if (env.REVIEW_CODE && user && typeof user.name === "string" && user.name.trim() === env.REVIEW_CODE)
     await env.KV.put(`pass:${userId}`, "1", { expirationTtl: 60 * 60 * 24 * 30 });
 
-  const st = await status(env, userId);
+  const st = await status(env, userId, p.n);
   // 無料の人は「最初に選んだ推し1人」とだけ話せる
   if (!st.pass) {
     if (!st.oshi) await env.KV.put(`oshi:${userId}`, String(p.n));
@@ -161,7 +189,10 @@ async function chat(env, body) {
 
   const used = st.used + 1;
   await env.KV.put(`count:${userId}:${jstDay()}`, String(used), { expirationTtl: 60 * 60 * 48 });
-  return json({ reply, status: { ...st, used, left: Math.max(0, st.limit - used), oshi: st.oshi || (st.pass ? null : p.n) } });
+  const gain = plans(env)[st.tier].bond;
+  const bond = bondLevel((st.bond?.pt || 0) + gain);
+  await env.KV.put(`bond:${userId}:${p.n}`, String(bond.pt));
+  return json({ reply, status: { ...st, used, left: Math.max(0, st.limit - used), oshi: st.oshi || (st.pass ? null : p.n), bond, bondUp: bond.lv > (st.bond?.lv || 1) } });
 }
 
 function speakable(t) {
@@ -187,8 +218,9 @@ async function tts(env, body) {
   if (!say) return json({ error: "bad_text" }, 400);
   if (!env.ELEVENLABS_API_KEY) return json({ error: "tts_not_ready" }, 503);
 
-  const pass = (await env.KV.get(`pass:${userId}`)) === "1";
-  const limit = pass ? TTS_PASS : Number(env.TTS_TRIAL || 0);
+  const tier = await tierOf(env, userId);
+  const pass = tier !== "free";
+  const limit = plans(env)[tier].voice;
   const key = `tts:${userId}:${jstDay()}`;
   const used = Number((await env.KV.get(key)) || 0);
 
@@ -196,6 +228,7 @@ async function tts(env, body) {
   const voiceId = await voiceOf(env, p.n);
   const model = env.ELEVEN_MODEL || TTS_MODEL;
   const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${voiceId}|${model}|${say}`)))].slice(0, 16).map(b => b.toString(16).padStart(2, "0")).join("");
+  if (limit <= 0) return json({ error: "pass_required", reason: "voice", left: 0 }, 402);  // 無料は声なし
   let buf = await env.KV.get(`vcache:${hash}`, "arrayBuffer");
   let counted = false;
   if (!buf) {
@@ -237,30 +270,39 @@ async function voiceLeft(env) {
 }
 
 // 部員パスの状態を RevenueCat に直接確かめる（購入・復元の直後にアプリが呼ぶ）
-const ENTITLEMENT = "pass";
+const ENT_PASS = "pass", ENT_SPECIAL = "special";
+// RevenueCat から今の段階（無料・部員パス・特別部員）を確かめて覚える
+async function refreshTier(env, userId) {
+  const r = await fetch(`https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(userId)}`, { headers: { authorization: `Bearer ${env.REVENUECAT_SECRET}` } });
+  if (!r.ok) return { error: r.status };
+  const ents = ((await r.json()).subscriber || {}).entitlements || {};
+  const on = e => !!e && (!e.expires_date || Date.parse(e.expires_date) > Date.now());
+  const tier = on(ents[ENT_SPECIAL]) ? "special" : on(ents[ENT_PASS]) ? "pass" : "free";
+  if (tier !== "free") await env.KV.put(`pass:${userId}`, tier); else await env.KV.delete(`pass:${userId}`);
+  return { tier };
+}
 async function sync(env, body) {
   const { userId } = body || {};
   if (typeof userId !== "string" || userId.length < 8 || userId.length > 64) return json({ error: "bad_user" }, 400);
   if (!env.REVENUECAT_SECRET) return json({ error: "sync_not_ready" }, 503);
-  const r = await fetch(`https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(userId)}`, { headers: { authorization: `Bearer ${env.REVENUECAT_SECRET}` } });
-  if (!r.ok) return json({ error: "sync_error", code: r.status }, 502);
-  const ent = ((await r.json()).subscriber || {}).entitlements?.[ENTITLEMENT];
-  const active = !!ent && (!ent.expires_date || Date.parse(ent.expires_date) > Date.now());
-  if (active) await env.KV.put(`pass:${userId}`, "1"); else await env.KV.delete(`pass:${userId}`);
+  const t = await refreshTier(env, userId);
+  if (t.error) return json({ error: "sync_error", code: t.error }, 502);
   return json({ ok: true, status: await status(env, userId) });
 }
 
-// 部員パスの購入・解約を受け取る（RevenueCat の Webhook）
+// 購入・解約・プラン変更を受け取る（RevenueCat の Webhook）。中身は RevenueCat に確かめ直して決める
 async function webhook(env, req) {
   const auth = req.headers.get("authorization") || "";
   if (!env.WEBHOOK_SECRET || (auth !== env.WEBHOOK_SECRET && auth !== `Bearer ${env.WEBHOOK_SECRET}`)) return json({ error: "unauthorized" }, 401);
   const ev = (await req.json()).event || {};
   const userId = ev.app_user_id;
   if (!userId) return json({ ok: true });
+  if (env.REVENUECAT_SECRET) { const t = await refreshTier(env, userId); if (!t.error) return json({ ok: true }); }
+  // 確かめられないときは、イベントの中身で決める
+  const ids = ev.entitlement_ids || (ev.entitlement_id ? [ev.entitlement_id] : []);
   const on = ["INITIAL_PURCHASE", "RENEWAL", "UNCANCELLATION", "PRODUCT_CHANGE"].includes(ev.type);
-  const off = ["EXPIRATION"].includes(ev.type);
-  if (on) await env.KV.put(`pass:${userId}`, "1");
-  if (off) await env.KV.delete(`pass:${userId}`);
+  if (on) await env.KV.put(`pass:${userId}`, ids.includes(ENT_SPECIAL) ? "special" : "pass");
+  if (ev.type === "EXPIRATION") await env.KV.delete(`pass:${userId}`);
   return json({ ok: true });
 }
 
@@ -389,7 +431,8 @@ export default {
     if (req.method === "OPTIONS") return json({});
     try {
       if (req.method === "POST" && url.pathname === "/chat") return await chat(env, await req.json());
-      if (req.method === "GET" && url.pathname === "/status") return json(await status(env, url.searchParams.get("userId") || ""));
+      if (req.method === "GET" && url.pathname === "/status") return json(await status(env, url.searchParams.get("userId") || "", Number(url.searchParams.get("charNo")) || 0));
+      if (req.method === "GET" && url.pathname === "/plans") return json(plans(env));
       if (req.method === "POST" && url.pathname === "/tts") return await tts(env, await req.json());
       if (req.method === "POST" && url.pathname === "/sync") return await sync(env, await req.json());
       if (req.method === "POST" && url.pathname === "/report") return await report(env, await req.json());

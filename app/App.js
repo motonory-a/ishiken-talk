@@ -30,15 +30,15 @@ async function api(path, body) {
   const d = await r.json();
   return { ok: r.ok, code: r.status, ...d };
 }
-// お試しモード：無料10回・推し1人の決まりだけ手元でまねる
+// お試しモード：無料5回・推し1人の決まりだけ手元でまねる
 const demo = { used: 0, oshi: null };
 async function send(userId, charNo, messages, user) {
   if (API_URL) return api("/chat", { userId, charNo, messages, user });
   if (demo.oshi && demo.oshi !== charNo) return { ok: false, error: "pass_required" };
-  if (demo.used >= 10) return { ok: false, error: "limit" };
+  if (demo.used >= 5) return { ok: false, error: "limit" };
   demo.oshi = demo.oshi || charNo; demo.used++;
   const c = BY.get(charNo);
-  return { ok: true, reply: `（お試しモード）${callOf(user)}、${c.name}だよ。サーバーにつなぐと、ここに本物の返事が届くよ。`, status: { left: 10 - demo.used, limit: 10, pass: false, oshi: demo.oshi } };
+  return { ok: true, reply: `（お試しモード）${callOf(user)}、${c.name}だよ。サーバーにつなぐと、ここに本物の返事が届くよ。`, status: { left: 5 - demo.used, limit: 5, pass: false, oshi: demo.oshi } };
 }
 
 // 毎日決まった時刻のあいさつ通知（スマホの中で予約する。サーバーは使わない）。時刻は利用者が選ぶ（初期は7:30）
@@ -95,8 +95,10 @@ async function scheduleMorning(on, char, user, time = [7, 30]) {
 const RC_KEYS = { android: "goog_AOmtqvqndujoxREUGdoSARJPZME", ios: "" };
 const RC_KEY = RC_KEYS[Platform.OS] || "";
 const MANAGE_URL = Platform.OS === "ios" ? "https://apps.apple.com/account/subscriptions" : "https://play.google.com/store/account/subscriptions";
+// RevenueCat の「いまの品ぞろえ」から、部員パス（月額）と特別部員（識別子 special）を取り出す。値段もストアから読む
 function usePass(userId, setStatus) {
-  const [pkg, setPkg] = useState(null);
+  const [pkgs, setPkgs] = useState({ pass: null, special: null });
+  const [active, setActive] = useState([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const can = !!RC_KEY && Platform.OS !== "web";
@@ -104,23 +106,35 @@ function usePass(userId, setStatus) {
     try {
       Purchases.configure({ apiKey: RC_KEY, appUserID: userId });
       const o = await Purchases.getOfferings();
-      setPkg(o.current?.monthly || o.current?.availablePackages?.[0] || null);
+      const all = o.current?.availablePackages || [];
+      const isSp = p => p.identifier === "special" || /special/.test(p.product?.identifier || "");
+      setPkgs({ pass: o.current?.monthly || all.find(p => !isSp(p)) || null, special: all.find(isSp) || null });
+      const info = await Purchases.getCustomerInfo();
+      setActive(info.activeSubscriptions || []);
     } catch {}
   })(); }, [userId]);
-  const sync = async () => { try { const r = await api("/sync", { userId }); if (r.status) setStatus(r.status); return r.status?.pass; } catch { return false; } };
-  const buy = async () => {
-    if (!pkg || busy) return; setBusy(true); setMsg("");
-    try { await Purchases.purchasePackage(pkg); setMsg((await sync()) ? "部員パスが有効になりました。ようこそ！" : "購入を確認しています。少し待ってから開き直してください。"); }
+  const sync = async () => { try { const r = await api("/sync", { userId }); if (r.status) setStatus(r.status); return r.status?.tier || "free"; } catch { return "free"; } };
+  const buy = async kind => {
+    const pkg = pkgs[kind]; if (!pkg || busy) return; setBusy(true); setMsg("");
+    try {
+      // 部員パスから特別部員へ（またはその逆）は、Google Play では今の定期購入を切り替える
+      const old = active.find(id => id !== pkg.product.identifier);
+      const change = Platform.OS === "android" && old ? { oldProductIdentifier: old.split(":")[0] } : null;
+      const r = change ? await Purchases.purchasePackage(pkg, null, change) : await Purchases.purchasePackage(pkg);
+      setActive(r?.customerInfo?.activeSubscriptions || active);
+      const t = await sync();
+      setMsg(t === kind ? (kind === "special" ? "特別部員になりました。ようこそ！" : "部員パスが有効になりました。ようこそ！") : "購入を確認しています。少し待ってから開き直してください。");
+    }
     catch (e) { if (!e?.userCancelled) setMsg("購入できませんでした。時間をおいてもう一度お試しください。"); }
     setBusy(false);
   };
   const restore = async () => {
     if (busy) return; setBusy(true); setMsg("");
-    try { await Purchases.restorePurchases(); setMsg((await sync()) ? "部員パスを復元しました。" : "復元できる部員パスが見つかりませんでした。"); }
+    try { const info = await Purchases.restorePurchases(); setActive(info?.activeSubscriptions || []); const t = await sync(); setMsg(t !== "free" ? `${t === "special" ? "特別部員" : "部員パス"}を復元しました。` : "復元できる定期購入が見つかりませんでした。"); }
     catch { setMsg("復元できませんでした。時間をおいてもう一度お試しください。"); }
     setBusy(false);
   };
-  return { can, price: pkg?.product?.priceString || "", ready: !!pkg, busy, msg, buy, restore };
+  return { can, price: pkgs.pass?.product?.priceString || "", priceSp: pkgs.special?.product?.priceString || "", ready: !!pkgs.pass, readySp: !!pkgs.special, busy, msg, buy, restore };
 }
 
 export default function App() {
@@ -128,7 +142,8 @@ export default function App() {
   const [screen, setScreen] = useState("home");
   const [oshi, setOshi] = useState(null);
   const [talk, setTalk] = useState(null);
-  const [status, setStatus] = useState({ left: 10, limit: 10, pass: false });
+  const [status, setStatus] = useState({ left: 0, limit: 0, pass: false });
+  const [plans, setPlans] = useState(null);  // 回数はサーバーの /plans から読む（アプリに書き込まない）
   const [user, setUser] = useState({ name: "", style: "senpai" });
 
   useEffect(() => { (async () => {
@@ -137,7 +152,7 @@ export default function App() {
     setUserId(id);
     setOshi(await store.get("oshi", null));
     setUser(await store.get("user", { name: "", style: "senpai" }));
-    if (API_URL) { try { const s = await api(`/status?userId=${id}`); setStatus(s); } catch {} }
+    if (API_URL) { try { setStatus(await api(`/status?userId=${id}`)); } catch {} try { setPlans(await api("/plans")); } catch {} }
   })(); }, []);
 
   const saveUser = async u => { setUser(u); await store.set("user", u); };
@@ -166,10 +181,45 @@ export default function App() {
   return (
     <SafeAreaView style={s.wrap}>
       <StatusBar style="dark" />
-      {screen === "home" && <Home userId={userId} pass={pass} morning={morning} onMorning={toggleMorning} mTime={mTime} onTime={pickTime} oshi={oshi} status={status} user={user} onUser={saveUser} onTalk={n => { setTalk(n); setScreen("chat"); }} onPick={() => setScreen("pick")} />}
+      {screen === "home" && <Home userId={userId} pass={pass} plans={plans} morning={morning} onMorning={toggleMorning} mTime={mTime} onTime={pickTime} oshi={oshi} status={status} user={user} onUser={saveUser} onTalk={n => { setTalk(n); setScreen("chat"); }} onPick={() => setScreen("pick")} />}
       {screen === "pick" && <Pick status={status} oshi={oshi} onBack={() => setScreen("home")} onChoose={choose} />}
-      {screen === "chat" && talk && <Chat userId={userId} user={user} char={BY.get(talk)} status={status} setStatus={setStatus} onBack={() => setScreen("home")} />}
+      {screen === "chat" && talk && <Chat userId={userId} user={user} plans={plans} char={BY.get(talk)} status={status} setStatus={setStatus} onBack={() => setScreen("home")} />}
     </SafeAreaView>
+  );
+}
+
+// プランの案内。回数は /plans、値段はストアから。不安や期限であおらない
+function PlanCard({ pass, plans, status, onPick }) {
+  const tier = status.tier || (status.pass ? "pass" : "free");
+  const pp = plans?.pass, sp = plans?.special;
+  const passTx = pp ? `369人の誰とでも1日${pp.chat}回まで話せて、キャラの声を1日${pp.voice}回聞けます。` : "369人の誰とでも話せて、キャラの声も聞けます。";
+  const spTx = sp ? `部員パスの内容に加えて、声を1日${sp.voice}回聞けて、仲良し度が${sp.bond}倍の速さで貯まります。` : "声をもっと聞けて、仲良し度が早く貯まります。";
+  const Buy = ({ kind, label, ready, color }) => (
+    <Pressable style={[s.btn, { backgroundColor: color }, (!ready || pass.busy) && { opacity: 0.5 }]} onPress={() => pass.buy(kind)} disabled={!ready || pass.busy}>
+      <Text style={s.btnTx}>{pass.busy ? "手続き中…" : ready ? label : "準備中…"}</Text>
+    </Pressable>);
+  return (
+    <View style={s.card}>
+      <Text style={s.kicker}>部員パス{pass.price ? `（${pass.price}／月）` : "（月額）"}</Text>
+      {tier === "special" ? <Text style={s.body}>特別部員を利用中です。{spTx}</Text>
+        : tier === "pass" ? <Text style={s.body}>部員パスを利用中です。{passTx}</Text>
+        : <Text style={s.body}>{passTx}</Text>}
+      {pass.can && tier === "free" ? <Buy kind="pass" label="部員パスに入る" ready={pass.ready} color={C.pink} /> : null}
+      {pass.can && pass.readySp && tier !== "special" ? (<>
+        <Text style={[s.kicker, { marginTop: 14 }]}>特別部員{pass.priceSp ? `（${pass.priceSp}／月）` : "（月額）"}</Text>
+        <Text style={s.body}>{spTx}</Text>
+        <Buy kind="special" label={tier === "pass" ? "特別部員に切り替える" : "特別部員に入る"} ready={pass.readySp} color={C.pri} />
+      </>) : null}
+      {pass.can ? (<>
+        {tier !== "free" ? <Pressable onPress={() => Linking.openURL(MANAGE_URL)}><Text style={s.linkTx}>定期購入の確認・解約</Text></Pressable> : null}
+        <Pressable onPress={pass.restore}><Text style={s.linkTx}>購入を復元する</Text></Pressable>
+        {tier === "free" ? <Text style={s.note}>どちらも1か月ごとに自動で更新されます。解約は{Platform.OS === "ios" ? "App Store" : "Google Play"}の「定期購入」からいつでもできます。次の更新日の24時間前までに解約すると、次の月の料金はかかりません。18歳未満の方は、保護者の同意を得てから購入してください。</Text> : null}
+      </>) : (
+        <Text style={s.note}>{Platform.OS === "web" ? "部員パスは、スマホのアプリ版で購入できます。" : "部員パスはまもなく購入できるようになります。"}</Text>
+      )}
+      <Pressable style={[s.btn, s.btnGhost]} onPress={onPick}><Text style={[s.btnTx, { color: C.pri }]}>369人を見る</Text></Pressable>
+      {pass.msg ? <Text style={s.notice}>{pass.msg}</Text> : null}
+    </View>
   );
 }
 
@@ -183,7 +233,7 @@ function Header({ title, onBack }) {
   );
 }
 
-function Home({ userId, pass, morning, onMorning, mTime, onTime, oshi, status, user, onUser, onTalk, onPick }) {
+function Home({ userId, pass, plans, morning, onMorning, mTime, onTime, oshi, status, user, onUser, onTalk, onPick }) {
   const c = oshi && BY.get(oshi);
   return (
     <ScrollView contentContainerStyle={s.pad}>
@@ -201,7 +251,7 @@ function Home({ userId, pass, morning, onMorning, mTime, onTime, oshi, status, u
       ) : (
         <View style={s.card}>
           <Text style={s.kicker}>まずは推しを決めよう</Text>
-          <Text style={s.body}>最初に選んだ子と、毎日10回まで無料で話せます。</Text>
+          <Text style={s.body}>最初に選んだ子と、{plans ? `毎日${plans.free.chat}回まで` : "毎日"}無料で文字のおしゃべりができます。</Text>
           <Pressable style={s.btn} onPress={onPick}><Text style={s.btnTx}>推しを選ぶ</Text></Pressable>
         </View>
       )}
@@ -223,27 +273,7 @@ function Home({ userId, pass, morning, onMorning, mTime, onTime, oshi, status, u
             <Text style={[s.btnTx, morning && { color: C.pri }]}>{morning ? "受け取っています（押すと止める）" : "受け取る"}</Text>
           </Pressable>
         </View>) : null}
-      <View style={s.card}>
-        <Text style={s.kicker}>部員パス{pass.price ? `（${pass.price}／月）` : "（月額）"}</Text>
-        {status.pass ? (<>
-          <Text style={s.body}>部員パスを利用中です。369人の誰とでも話せて、声もたっぷり聞けます。</Text>
-          <Pressable style={[s.btn, s.btnGhost]} onPress={onPick}><Text style={[s.btnTx, { color: C.pri }]}>369人を見る</Text></Pressable>
-          {pass.can ? <Pressable onPress={() => Linking.openURL(MANAGE_URL)}><Text style={s.linkTx}>定期購入の確認・解約</Text></Pressable> : null}
-        </>) : (<>
-          <Text style={s.body}>369人の誰とでも、1日300回まで話せます。キャラの声も毎日たっぷり聞けます。</Text>
-          {pass.can ? (<>
-            <Pressable style={[s.btn, { backgroundColor: C.pink }, (!pass.ready || pass.busy) && { opacity: 0.5 }]} onPress={pass.buy} disabled={!pass.ready || pass.busy}>
-              <Text style={s.btnTx}>{pass.busy ? "手続き中…" : pass.ready ? "部員パスに入る" : "準備中…"}</Text>
-            </Pressable>
-            <Pressable onPress={pass.restore}><Text style={s.linkTx}>購入を復元する</Text></Pressable>
-            <Text style={s.note}>1か月ごとに自動で更新されます。解約は{Platform.OS === "ios" ? "App Store" : "Google Play"}の「定期購入」からいつでもできます。次の更新日の24時間前までに解約すると、次の月の料金はかかりません。</Text>
-          </>) : (
-            <Text style={s.note}>{Platform.OS === "web" ? "部員パスは、スマホのアプリ版で購入できます。" : "部員パスはまもなく購入できるようになります。"}</Text>
-          )}
-          <Pressable style={[s.btn, s.btnGhost]} onPress={onPick}><Text style={[s.btnTx, { color: C.pri }]}>369人を見る</Text></Pressable>
-        </>)}
-        {pass.msg ? <Text style={s.notice}>{pass.msg}</Text> : null}
-      </View>
+      <PlanCard pass={pass} plans={plans} status={status} onPick={onPick} />
       <View style={s.card}>
         <Text style={s.kicker}>推しのグッズ・ブレスレット</Text>
         <Pressable style={[s.btn, { backgroundColor: "#06C755" }]} onPress={() => Linking.openURL(LINE_URL)}><Text style={s.btnTx}>推しの石でブレスレットを相談（LINE）</Text></Pressable>
@@ -335,7 +365,7 @@ function useVoiceInput(onText) {
   return { can: !!SR, on, start, stop };
 }
 
-// キャラの声（部員パスの特典。無料は1日3回お試し）。Web版・iPhone・Androidとも expo-audio で再生
+// キャラの声（部員パス・特別部員の特典。無料は声なし）。Web版・iPhone・Androidとも expo-audio で再生
 // 声は同時に1つだけ。返事が来たら自動で流し、🔈は「もう一度聞く」（鳴っている間に押すと止まる）
 let audioModeSet = false;
 function useSpeaker(userId, charNo, setInfo) {
@@ -361,7 +391,7 @@ function useSpeaker(userId, charNo, setInfo) {
       if (my !== token.current) return;  // 待っている間に別の声が始まった・止められた
       if (!r.url) {
         mark(-1);
-        if (r.error === "pass_required") say("声のお試しは1日3回まで。部員パスなら毎日たっぷり聞けます。");
+        if (r.error === "pass_required") say("キャラの声は部員パスの特典です。文字ではこのまま話せます。");
         else if (r.error === "tts_limit") say("今日の声はここまで。また明日聞いてね！");
         else if (r.error === "tts_resting" || r.error === "tts_not_ready") say("いまは声がお休み中です。文字ではそのまま話せます。");
         else if (!auto) setInfo("声をうまく出せませんでした。少し待ってからもう一度押してください。");
@@ -377,7 +407,8 @@ function useSpeaker(userId, charNo, setInfo) {
   return { can: !!API_URL, playing, speak, stop: stopNow };
 }
 
-function Chat({ userId, user, char: c, status, setStatus, onBack }) {
+function Chat({ userId, user, plans, char: c, status, setStatus, onBack }) {
+  const [bond, setBond] = useState(null);
   const [msgs, setMsgs] = useState([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -388,6 +419,7 @@ function Chat({ userId, user, char: c, status, setStatus, onBack }) {
   const speaker = useSpeaker(userId, c.n, setInfo);
   const voice = useVoiceInput(t => setText(prev => (prev ? prev + " " : "") + t));
 
+  useEffect(() => { if (API_URL) api(`/status?userId=${userId}&charNo=${c.n}`).then(r => { if (r.bond) setBond(r.bond); }).catch(() => {}); }, [c.n]);
   useEffect(() => { (async () => setMsgs(await store.get(key, [{ role: "assistant", content: `${c.name}です。来てくれてありがとう！` }])))(); }, [c.n]);
   useEffect(() => { store.set(key, msgs.slice(-60)); setTimeout(() => listRef.current?.scrollToEnd?.({ animated: true }), 50); }, [msgs]);
   // キーボード対策：Android(全画面表示)では画面が縮まないので、キーボードの高さ分だけ下を空けて入力欄をすぐ上に出す。
@@ -412,8 +444,8 @@ function Chat({ userId, user, char: c, status, setStatus, onBack }) {
     setMsgs(next); setText(""); setBusy(true); setInfo("");
     try {
       const r = await send(userId, c.n, next, user);
-      if (r.ok) { setMsgs([...next, { role: "assistant", content: r.reply }]); if (r.status) setStatus(r.status); speaker.speak(next.length, r.reply, true); }
-      else if (r.error === "limit") setInfo("今日はここまで。また明日話そうね！（部員パスなら1日300回）");
+      if (r.ok) { setMsgs([...next, { role: "assistant", content: r.reply }]); if (r.status) { setStatus(r.status); if (r.status.bond) setBond(r.status.bond); if (r.status.bondUp) setInfo(`${c.name}との仲良し度がレベル${r.status.bond.lv}になりました！`); } if (r.status?.pass) speaker.speak(next.length, r.reply, true); }
+      else if (r.error === "limit") setInfo(status.pass ? "今日はここまで。また明日話そうね！" : `今日はここまで。また明日話そうね！${plans ? `（部員パスなら1日${plans.pass.chat}回）` : ""}`);
       else if (r.error === "pass_required") setInfo("無料で話せるのは推しの子だけです。部員パスで誰とでも話せます。");
       else setInfo("うまく届きませんでした。少し待ってからもう一度送ってください。");
     } catch { setInfo("通信できませんでした。電波のよい所でもう一度送ってください。"); }
@@ -427,7 +459,7 @@ function Chat({ userId, user, char: c, status, setStatus, onBack }) {
   return (
     <View style={{ flex: 1, paddingBottom: padBottom }} onLayout={onLay}>
       <Header title={c.name} onBack={() => { speaker.stop(); onBack(); }} />
-      <Text style={s.aiNote}>AIが演じる{c.name}と話しています · 残り {status.left}/{status.limit} 回</Text>
+      <Text style={s.aiNote}>AIが演じる{c.name}と話しています · 残り {status.left}/{status.limit} 回{status.pass && status.voiceLimit ? ` · 声 ${status.voiceLeft}/${status.voiceLimit}` : ""}{bond ? ` · 仲良し度 Lv.${bond.lv}` : ""}</Text>
       <FlatList ref={listRef} data={msgs} keyExtractor={(_, i) => String(i)} contentContainerStyle={{ padding: 12 }}
         renderItem={({ item: m, index: i }) => m.role === "user"
           ? <View style={[s.bubble, s.me]}><Text style={s.meTx}>{m.content}</Text></View>

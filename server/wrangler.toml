@@ -19,5 +19,13 @@ id = "ac7dc379fbe94c2498a58925fae5ffed"
 directory = "./public"
 
 [vars]
-# 部員パスでない人が声を試せる回数（1日）
-TTS_TRIAL = "3"
+# 1日の回数（アプリはここを /plans で読む。変えるときはこの数字だけ直してデプロイ）
+CHAT_FREE = "5"
+CHAT_PASS = "300"
+CHAT_SPECIAL = "300"
+TTS_FREE = "0"
+TTS_PASS = "30"
+TTS_SPECIAL = "100"
+# 仲良し度：1回話すと増えるポイント（無料・部員パスは1）
+BOND_PASS = "1"
+BOND_SPECIAL = "2"
