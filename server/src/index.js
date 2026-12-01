@@ -131,6 +131,24 @@ async function status(env, userId, charNo) {
   return out;
 }
 
+// 原価を測るための集計（1日ごと・合計のみ。誰が使ったかは残さない）。/usage は合言葉つきで読む
+async function addUsage(env, add) {
+  const k = `usage:${jstDay()}`;
+  let u = {}; try { u = JSON.parse((await env.KV.get(k)) || "{}"); } catch {}
+  for (const [a, b] of Object.entries(add)) u[a] = (u[a] || 0) + b;
+  await env.KV.put(k, JSON.stringify(u), { expirationTtl: 60 * 60 * 24 * 120 });
+}
+async function usage(env, req, url) {
+  const auth = req.headers.get("authorization") || url.searchParams.get("key") || "";
+  if (!env.WEBHOOK_SECRET || (auth !== env.WEBHOOK_SECRET && auth !== `Bearer ${env.WEBHOOK_SECRET}`)) return json({ error: "unauthorized" }, 401);
+  const days = Math.min(60, Number(url.searchParams.get("days")) || 14), out = {};
+  for (let i = 0; i < days; i++) {
+    const d = new Date(Date.now() + 9 * 3600e3 - i * 864e5).toISOString().slice(0, 10);
+    const v = await env.KV.get(`usage:${d}`); if (v) out[d] = JSON.parse(v);
+  }
+  return json(out);
+}
+
 // 仲良し度：話すほどキャラごとに貯まる。特別部員は早く貯まる。レベルは 0,10,30,60,100,150,… ポイントで上がる
 const BOND_STEPS = [0, 10, 30, 60, 100, 150, 210, 280, 360, 450];
 function bondLevel(pt) {
@@ -187,6 +205,7 @@ async function chat(env, body) {
   if (!reply) return json({ error: "ai_empty", stop: data.stop_reason, kinds: (data.content || []).map(b => b.type), usage: data.usage }, 502);
   if (CRISIS.test(hist.at(-1).content) && !reply.includes("mhlw.go.jp")) reply += `\n\n${CRISIS_NOTE}`;
 
+  await addUsage(env, { chat: 1, in: data.usage?.input_tokens || 0, out: data.usage?.output_tokens || 0, cr: data.usage?.cache_read_input_tokens || 0, cw: data.usage?.cache_creation_input_tokens || 0 });
   const used = st.used + 1;
   await env.KV.put(`count:${userId}:${jstDay()}`, String(used), { expirationTtl: 60 * 60 * 48 });
   const gain = plans(env)[st.tier].bond;
@@ -245,11 +264,13 @@ async function tts(env, body) {
       return json({ error: "tts_error", code: res.status }, 502);
     }
     buf = await res.arrayBuffer();
+    await addUsage(env, { tts: 1, ttsChars: say.length });
     await env.KV.put(`vcache:${hash}`, buf, { expirationTtl: 60 * 60 * 24 * 30 });
     await env.KV.put(key, String(used + 1), { expirationTtl: 60 * 60 * 48 });
     counted = true;
   }
   const left = Math.max(0, limit - used - (counted ? 1 : 0));
+  if (!counted) await addUsage(env, { ttsReuse: 1 });
   if (body.as === "url") return json({ url: `/v/${hash}.mp3`, left });
   return new Response(buf, { headers: { "content-type": "audio/mpeg", "access-control-allow-origin": "*", "access-control-expose-headers": "x-tts-left", "x-tts-left": String(left) } });
 }
@@ -433,6 +454,7 @@ export default {
       if (req.method === "POST" && url.pathname === "/chat") return await chat(env, await req.json());
       if (req.method === "GET" && url.pathname === "/status") return json(await status(env, url.searchParams.get("userId") || "", Number(url.searchParams.get("charNo")) || 0));
       if (req.method === "GET" && url.pathname === "/plans") return json(plans(env));
+      if (req.method === "GET" && url.pathname === "/usage") return await usage(env, req, url);
       if (req.method === "POST" && url.pathname === "/tts") return await tts(env, await req.json());
       if (req.method === "POST" && url.pathname === "/sync") return await sync(env, await req.json());
       if (req.method === "POST" && url.pathname === "/report") return await report(env, await req.json());
