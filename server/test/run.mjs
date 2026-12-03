@@ -19,7 +19,7 @@ const U = "user-abcdef12";
 let ok = true; const check = (name, cond) => { console.log((cond ? "OK  " : "NG  ") + name); ok &&= cond; };
 let [s, d] = await call("/chat", { userId: U, charNo: 1, messages: [{ role: "user", content: "こんにちは" }] });
 check("無料で推しと話せる", s === 200 && d.reply && d.status.left === 4 && d.status.oshi === 1 && d.status.bond.pt === 1);
-check("AIに共通ルールとキャラ設定が渡る", lastBody.system.length === 4 && lastBody.system[1].text.includes("【読み上げ】") && lastBody.system[2].text.includes("スイ") && lastBody.model === "claude-haiku-5-5");
+check("AIに共通ルールとキャラ設定が渡る", lastBody.system.length === 5 && lastBody.system[4].text.includes("仲良し度はLv.1") && lastBody.system[1].text.includes("【読み上げ】") && lastBody.system[2].text.includes("スイ") && lastBody.model === "claude-haiku-5-5");
 [s, d] = await call("/chat", { userId: U, charNo: 2, messages: [{ role: "user", content: "やあ" }] });
 check("無料で別の子とは話せない", s === 402 && d.reason === "other_char");
 for (let i = 0; i < 4; i++) await call("/chat", { userId: U, charNo: 1, messages: [{ role: "user", content: "a" }] });

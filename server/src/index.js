@@ -186,6 +186,15 @@ function bondLevel(pt) {
   const next = BOND_STEPS[lv] ?? null;
   return { pt, lv, next, max: next === null };
 }
+// 仲良し度のレベルで話し方を変える。高校生どうしの部活仲間・親友までで、恋愛の方向には進めない
+function bondText(lv) {
+  const stage = lv >= 10 ? "親友。気をつかわず何でも話せる仲で、相手の好きなものや前に話したことを覚えている前提で、自分の本音や小さな悩みも打ち明ける"
+    : lv >= 7 ? "とても仲のいい部活仲間。冗談を言い合い、自分の好きなことや部活の裏話も楽しそうに話す"
+    : lv >= 5 ? "仲のいい部活仲間。くだけた口調で話し、自分から話題をふったり質問したりする"
+    : lv >= 3 ? "少し打ち解けてきた部員どうし。呼び名で呼び、ていねいさは残しつつも親しみをこめて話す"
+    : "知り合ったばかりの部員どうし。キャラの性格は保ったまま、まだ少し遠慮がちで、相手のことを知ろうとする";
+  return `いまの相手との仲良し度はLv.${lv}（最高10）です。関係：${stage}。レベルが上がっても友だち・部活仲間としての親しさにとどめ、恋人のような言動や恋愛の話題には進めないでください。仲良し度やレベルという言葉は、相手に聞かれない限り口にしないでください。`;
+}
 async function bondOf(env, userId, charNo) {
   return bondLevel(Number((await env.KV.get(`bond:${userId}:${charNo}`)) || 0));
 }
@@ -225,7 +234,8 @@ async function chat(env, body) {
         { type: "text", text: COMMON_RULES, cache_control: { type: "ephemeral" } },
         { type: "text", text: SPEECH_RULES },
         { type: "text", text: personaText(p), cache_control: { type: "ephemeral" } },
-        { type: "text", text: userText(user) }
+        { type: "text", text: userText(user) },
+        { type: "text", text: bondText(st.bond?.lv || 1) }
       ],
       messages: hist
     })

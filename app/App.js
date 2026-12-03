@@ -6,6 +6,7 @@ import { FlatList, Image, Keyboard, Linking, Platform, Pressable, SafeAreaView, 
 import { StatusBar } from "expo-status-bar";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import CHARS from "./src/chars";
+import { WebView } from "react-native-webview";
 
 // 中継サーバーのアドレス。空のままだと「お試しモード」（AIを使わない仮の返事）で動く
 const API_URL = "https://ishiken-talk.motonory.workers.dev";
@@ -177,13 +178,17 @@ export default function App() {
     const ok = await scheduleMorning(next, oshi && BY.get(oshi), user, mTime).catch(() => false);
     const v = next && ok; setMorning(v); await store.set("morning", v);
   };
+  // いしけん！サイト（4コマ・図鑑・診断）をアプリの中で見る
+  const [web, setWeb] = useState(null);
+  const openWeb = (title, path, from = "home") => { setWeb({ title, path, from }); setScreen("web"); };
   if (!userId) return <SafeAreaView style={s.wrap} />;
   return (
     <SafeAreaView style={s.wrap}>
       <StatusBar style="dark" />
-      {screen === "home" && <Home userId={userId} pass={pass} plans={plans} morning={morning} onMorning={toggleMorning} mTime={mTime} onTime={pickTime} oshi={oshi} status={status} user={user} onUser={saveUser} onTalk={n => { setTalk(n); setScreen("chat"); }} onPick={() => setScreen("pick")} />}
+      {screen === "home" && <Home userId={userId} pass={pass} plans={plans} morning={morning} onMorning={toggleMorning} mTime={mTime} onTime={pickTime} oshi={oshi} status={status} user={user} onUser={saveUser} onTalk={n => { setTalk(n); setScreen("chat"); }} onPick={() => setScreen("pick")} onWeb={openWeb} />}
+      {screen === "web" && web && <Web title={web.title} path={web.path} onBack={() => setScreen(web.from || "home")} />}
       {screen === "pick" && <Pick status={status} oshi={oshi} onBack={() => setScreen("home")} onChoose={choose} />}
-      {screen === "chat" && talk && <Chat userId={userId} user={user} plans={plans} char={BY.get(talk)} status={status} setStatus={setStatus} onBack={() => setScreen("home")} />}
+      {screen === "chat" && talk && <Chat userId={userId} user={user} plans={plans} char={BY.get(talk)} status={status} setStatus={setStatus} onBack={() => setScreen("home")} onWeb={(title, path) => openWeb(title, path, "chat")} />}
     </SafeAreaView>
   );
 }
@@ -213,6 +218,7 @@ function PlanCard({ pass, plans, status, onPick }) {
       </>) : (
         <Text style={s.planHead}>{tier === "special" ? "特別部員を利用中です" : "部員パスを利用中です"}</Text>
       )}
+      <Text style={s.note}>仲良し度：同じ子と話すほど貯まり、レベルが上がると話し方がだんだん打ち解けていきます（最高Lv.10）。特別部員は{sp?.bond || 2}倍の速さで仲良くなれます。</Text>
       <View style={s.tbl}>
         <View style={s.tr}>
           <Text style={[s.th, s.tdL]} />
@@ -245,6 +251,16 @@ function PlanCard({ pass, plans, status, onPick }) {
   );
 }
 
+// サイトをアプリ内で表示。サイト外のリンク（ストア・SNSなど）は外のブラウザで開く
+function Web({ title, path, onBack }) {
+  return (
+    <View style={{ flex: 1 }}>
+      <Header title={title} onBack={onBack} />
+      <WebView source={{ uri: SITE + path }} style={{ flex: 1 }} startInLoadingState
+        onShouldStartLoadWithRequest={r => { if (r.url.startsWith(SITE) || r.url === "about:blank") return true; Linking.openURL(r.url); return false; }} />
+    </View>);
+}
+
 function Header({ title, onBack }) {
   return (
     <View style={s.header}>
@@ -255,7 +271,7 @@ function Header({ title, onBack }) {
   );
 }
 
-function Home({ userId, pass, plans, morning, onMorning, mTime, onTime, oshi, status, user, onUser, onTalk, onPick }) {
+function Home({ userId, pass, plans, morning, onMorning, mTime, onTime, oshi, status, user, onUser, onTalk, onPick, onWeb }) {
   const c = oshi && BY.get(oshi);
   return (
     <ScrollView contentContainerStyle={s.pad}>
@@ -277,6 +293,14 @@ function Home({ userId, pass, plans, morning, onMorning, mTime, onTime, oshi, st
           <Pressable style={s.btn} onPress={onPick}><Text style={s.btnTx}>推しを選ぶ</Text></Pressable>
         </View>
       )}
+      <View style={s.card}>
+        <Text style={s.kicker}>いしけん！の世界</Text>
+        <Text style={s.body}>天然石研究部の毎日は、4コマで読めます。369人のプロフィールや、推し診断もここから。</Text>
+        <Pressable style={[s.btn, { backgroundColor: C.pink }]} onPress={() => onWeb("4コマ", "#/manga")}><Text style={s.btnTx}>4コマを読む</Text></Pressable>
+        {c ? <Pressable style={[s.btn, s.btnGhost]} onPress={() => onWeb(c.name, `#/girl/${c.n}`)}><Text style={[s.btnTx, { color: C.pri }]}>{c.name}のプロフィール</Text></Pressable> : null}
+        <Pressable style={[s.btn, s.btnGhost]} onPress={() => onWeb("369人の図鑑", "#/girls")}><Text style={[s.btnTx, { color: C.pri }]}>369人の図鑑</Text></Pressable>
+        <Pressable style={[s.btn, s.btnGhost]} onPress={() => onWeb("推し診断", "#/quiz")}><Text style={[s.btnTx, { color: C.pri }]}>3分で推し診断</Text></Pressable>
+      </View>
       <View style={s.card}>
         <Text style={s.kicker}>あなたの呼ばれ方</Text>
         <TextInput value={user.name} onChangeText={t => onUser({ ...user, name: t.slice(0, 12) })} placeholder="呼び名（例：あっきー）" style={s.nameInput} placeholderTextColor={C.sub} maxLength={12} />
@@ -429,7 +453,7 @@ function useSpeaker(userId, charNo, setInfo) {
   return { can: !!API_URL, playing, speak, stop: stopNow };
 }
 
-function Chat({ userId, user, plans, char: c, status, setStatus, onBack }) {
+function Chat({ userId, user, plans, char: c, status, setStatus, onBack, onWeb }) {
   const [bond, setBond] = useState(null);
   const [msgs, setMsgs] = useState([]);
   const [text, setText] = useState("");
@@ -457,7 +481,8 @@ function Chat({ userId, user, plans, char: c, status, setStatus, onBack }) {
   }, []);
   const onLay = e => { const h = e.nativeEvent.layout.height; if (!kb || !full.current) full.current = Math.max(full.current, h); setCur(h); };
   const shrunk = full.current && cur ? Math.max(0, full.current - cur) : 0;
-  const padBottom = Platform.OS === "web" ? 0 : Math.max(0, kb - shrunk);
+  // Android は画面ごと上へずらす設定(app.json の softwareKeyboardLayoutMode: "pan")で入力欄を見せるので、ここでは空けない
+  const padBottom = Platform.OS === "ios" ? Math.max(0, kb - shrunk) : 0;
 
   const go = async () => {
     const t = text.replace(/\s+/g, " ").trim(); if (!t || busy) return;
@@ -481,6 +506,7 @@ function Chat({ userId, user, plans, char: c, status, setStatus, onBack }) {
   return (
     <View style={{ flex: 1, paddingBottom: padBottom }} onLayout={onLay}>
       <Header title={c.name} onBack={() => { speaker.stop(); onBack(); }} />
+      <Pressable onPress={() => { speaker.stop(); onWeb(c.name, `#/girl/${c.n}`); }} accessibilityRole="link"><Text style={s.linkTx}>{c.name}のプロフィールと4コマを見る</Text></Pressable>
       <Text style={s.aiNote}>AIが演じる{c.name}と話しています · 残り {status.left}/{status.limit} 回{status.pass && status.voiceLimit ? ` · 声 ${status.voiceLeft}/${status.voiceLimit}` : ""}{bond ? ` · 仲良し度 Lv.${bond.lv}` : ""}</Text>
       <FlatList ref={listRef} data={msgs} keyExtractor={(_, i) => String(i)} contentContainerStyle={{ padding: 12 }}
         renderItem={({ item: m, index: i }) => m.role === "user"
