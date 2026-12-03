@@ -507,7 +507,7 @@ function Chat({ userId, user, plans, char: c, status, setStatus, onBack, onWeb }
     <View style={{ flex: 1, paddingBottom: padBottom }} onLayout={onLay}>
       <Header title={c.name} onBack={() => { speaker.stop(); onBack(); }} />
       <Pressable onPress={() => { speaker.stop(); onWeb(c.name, `#/girl/${c.n}`); }} accessibilityRole="link"><Text style={s.linkTx}>{c.name}のプロフィールと4コマを見る</Text></Pressable>
-      <Text style={s.aiNote}>AIが演じる{c.name}と話しています · 残り {status.left}/{status.limit} 回{status.pass && status.voiceLimit ? ` · 声 ${status.voiceLeft}/${status.voiceLimit}` : ""}{bond ? ` · 仲良し度 Lv.${bond.lv}` : ""}</Text>
+      <Text style={s.aiNote}>今日の残り {status.left}/{status.limit} 回{status.pass && status.voiceLimit ? ` · 声 ${status.voiceLeft}/${status.voiceLimit}` : ""}{bond ? ` · 仲良し度 Lv.${bond.lv}` : ""}</Text>
       <FlatList ref={listRef} data={msgs} keyExtractor={(_, i) => String(i)} contentContainerStyle={{ padding: 12 }}
         renderItem={({ item: m, index: i }) => m.role === "user"
           ? <View style={[s.bubble, s.me]}><Text style={s.meTx}>{m.content}</Text></View>
