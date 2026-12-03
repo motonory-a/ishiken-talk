@@ -2,7 +2,7 @@ import { createAudioPlayer, setAudioModeAsync } from "expo-audio";
 import Purchases from "react-native-purchases";
 import * as Notifications from "expo-notifications";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Image, Keyboard, Linking, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { BackHandler, FlatList, Image, Keyboard, Linking, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import CHARS from "./src/chars";
@@ -181,6 +181,14 @@ export default function App() {
   // いしけん！サイト（4コマ・図鑑・診断）をアプリの中で見る
   const [web, setWeb] = useState(null);
   const openWeb = (title, path, from = "home") => { setWeb({ title, path, from }); setScreen("web"); };
+  // Androidの「戻る」：ホーム以外の画面ではアプリを閉じずに前の画面へ戻る
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (screen === "home") return false;
+      setScreen(screen === "web" ? (web?.from || "home") : "home"); return true;
+    });
+    return () => sub.remove();
+  }, [screen, web]);
   if (!userId) return <SafeAreaView style={s.wrap} />;
   return (
     <SafeAreaView style={s.wrap}>
@@ -253,11 +261,17 @@ function PlanCard({ pass, plans, status, onPick }) {
 
 // サイトをアプリ内で表示。サイト外のリンク（ストア・SNSなど）は外のブラウザで開く
 function Web({ title, path, onBack }) {
+  // サイト内でページを進んだときは、「戻る」でサイト内の前のページへ
+  const ref = useRef(null); const canBack = useRef(false);
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => { if (canBack.current) { ref.current?.goBack(); return true; } return false; });
+    return () => sub.remove();
+  }, []);
   return (
     <View style={{ flex: 1 }}>
       <Header title={title} onBack={onBack} />
-      <WebView source={{ uri: SITE + path }} style={{ flex: 1 }} startInLoadingState
-        onShouldStartLoadWithRequest={r => { if (r.url.startsWith(SITE) || r.url === "about:blank") return true; Linking.openURL(r.url); return false; }} />
+      <WebView ref={ref} source={{ uri: SITE + path }} style={{ flex: 1 }} startInLoadingState onNavigationStateChange={n => { canBack.current = n.canGoBack; }}
+        onShouldStartLoadWithRequest={r => { if (r.isTopFrame === false || r.url.startsWith(SITE) || r.url === "about:blank") return true; Linking.openURL(r.url); return false; }} />
     </View>);
 }
 
