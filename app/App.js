@@ -6,11 +6,12 @@ import { BackHandler, FlatList, Image, Keyboard, Linking, Platform, Pressable, S
 import { StatusBar } from "expo-status-bar";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import CHARS from "./src/chars";
-import { WebView } from "react-native-webview";
 
 // 中継サーバーのアドレス。空のままだと「お試しモード」（AIを使わない仮の返事）で動く
 const API_URL = "https://ishiken-talk.motonory.workers.dev";
 const SITE = "https://motonory-a.github.io/ishiken369/";
+// Web版ではWebViewが使えないので読み込まない(サイトは新しいタブで開く)
+const WebView = Platform.OS === "web" ? null : require("react-native-webview").WebView;
 const LINE_URL = "https://lin.ee/zapyKLV";
 const BY = new Map(CHARS.map(c => [c.n, c]));
 const COLOR = { "緑": "#79c99a", "茶": "#b88a5a", "ピンク": "#f4a5c4", "赤": "#df5f6c", "黒": "#4b4a59", "白": "#d9d2e6", "青": "#4f6fd8", "黄": "#f1cf55", "透明": "#bcd6ec", "水色": "#86d0e8", "虹": "#c9a7f0", "紫": "#a07ae0", "橙": "#f2a057", "金銀": "#d4bf78" };
@@ -180,7 +181,7 @@ export default function App() {
   };
   // いしけん！サイト（4コマ・図鑑・診断）をアプリの中で見る
   const [web, setWeb] = useState(null);
-  const openWeb = (title, path, from = "home") => { setWeb({ title, path, from }); setScreen("web"); };
+  const openWeb = (title, path, from = "home") => { if (!WebView) { Linking.openURL(SITE + path); return; } setWeb({ title, path, from }); setScreen("web"); };
   // Androidの「戻る」：ホーム以外の画面ではアプリを閉じずに前の画面へ戻る
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
