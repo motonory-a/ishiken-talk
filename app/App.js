@@ -189,27 +189,49 @@ export default function App() {
 }
 
 // プランの案内。回数は /plans、値段はストアから。不安や期限であおらない
+// 「何が増えるか」を表で見せる：話せる相手・会話の回数・キャラの声・仲良し度
 function PlanCard({ pass, plans, status, onPick }) {
   const tier = status.tier || (status.pass ? "pass" : "free");
-  const pp = plans?.pass, sp = plans?.special;
-  const passTx = pp ? `369人の誰とでも1日${pp.chat}回まで話せて、キャラの声を1日${pp.voice}回聞けます。` : "369人の誰とでも話せて、キャラの声も聞けます。";
-  const spTx = sp ? `部員パスの内容に加えて、声を1日${sp.voice}回聞けて、仲良し度が${sp.bond}倍の速さで貯まります。` : "声をもっと聞けて、仲良し度が早く貯まります。";
+  const fp = plans?.free, pp = plans?.pass, sp = plans?.special;
+  const n = (v, u) => (v == null ? "—" : v === 0 ? "なし" : `${v}${u}`);
+  const rows = [
+    ["話せる相手", "推し1人", "369人全員", "369人全員"],
+    ["会話", n(fp?.chat, "回/日"), n(pp?.chat, "回/日"), n(sp?.chat, "回/日")],
+    ["キャラの声", n(fp?.voice, "回/日"), n(pp?.voice, "回/日"), n(sp?.voice, "回/日")],
+    ["仲良し度", "ふつう", pp?.bond > 1 ? `${pp.bond}倍` : "ふつう", sp?.bond ? `${sp.bond}倍の速さ` : "早く貯まる"],
+  ];
+  const cols = [["無料", C.sub, "free"], ["部員パス", C.pink, "pass"], ["特別部員", C.pri, "special"]];
   const Buy = ({ kind, label, ready, color }) => (
     <Pressable style={[s.btn, { backgroundColor: color }, (!ready || pass.busy) && { opacity: 0.5 }]} onPress={() => pass.buy(kind)} disabled={!ready || pass.busy}>
       <Text style={s.btnTx}>{pass.busy ? "手続き中…" : ready ? label : "準備中…"}</Text>
     </Pressable>);
   return (
     <View style={s.card}>
-      <Text style={s.kicker}>部員パス{pass.price ? `（${pass.price}／月）` : "（月額）"}</Text>
-      {tier === "special" ? <Text style={s.body}>特別部員を利用中です。{spTx}</Text>
-        : tier === "pass" ? <Text style={s.body}>部員パスを利用中です。{passTx}</Text>
-        : <Text style={s.body}>{passTx}</Text>}
-      {pass.can && tier === "free" ? <Buy kind="pass" label="部員パスに入る" ready={pass.ready} color={C.pink} /> : null}
-      {pass.can && pass.readySp && tier !== "special" ? (<>
-        <Text style={[s.kicker, { marginTop: 14 }]}>特別部員{pass.priceSp ? `（${pass.priceSp}／月）` : "（月額）"}</Text>
-        <Text style={s.body}>{spTx}</Text>
-        <Buy kind="special" label={tier === "pass" ? "特別部員に切り替える" : "特別部員に入る"} ready={pass.readySp} color={C.pri} />
-      </>) : null}
+      {tier === "free" ? (<>
+        <Text style={s.planHead}>推しの声で、返事が届く</Text>
+        <Text style={s.body}>部員になると、369人の誰とでも話せて、返事をキャラ本人の声で聞けます。毎日のおしゃべりが、ぐっと近くなります。</Text>
+      </>) : (
+        <Text style={s.planHead}>{tier === "special" ? "特別部員を利用中です" : "部員パスを利用中です"}</Text>
+      )}
+      <View style={s.tbl}>
+        <View style={s.tr}>
+          <Text style={[s.th, s.tdL]} />
+          {cols.map(([name, col, k]) => <Text key={k} style={[s.th, { color: col }, tier === k && s.tdNow]}>{name}{tier === k ? "\n(いま)" : ""}</Text>)}
+        </View>
+        <View style={s.tr}>
+          <Text style={[s.td, s.tdL]}>月額</Text>
+          <Text style={s.td}>0円</Text>
+          <Text style={s.td}>{pass.price || "—"}</Text>
+          <Text style={s.td}>{pass.priceSp || "—"}</Text>
+        </View>
+        {rows.map(r => (
+          <View key={r[0]} style={s.tr}>
+            <Text style={[s.td, s.tdL]}>{r[0]}</Text>
+            {r.slice(1).map((v, i) => <Text key={i} style={[s.td, i > 0 && { fontWeight: "800", color: cols[i][1] }]}>{v}</Text>)}
+          </View>))}
+      </View>
+      {pass.can && tier === "free" ? <Buy kind="pass" label={`部員パスに入る${pass.price ? `（${pass.price}／月）` : ""}`} ready={pass.ready} color={C.pink} /> : null}
+      {pass.can && pass.readySp && tier !== "special" ? <Buy kind="special" label={`${tier === "pass" ? "特別部員に切り替える" : "特別部員に入る"}${pass.priceSp ? `（${pass.priceSp}／月）` : ""}`} ready={pass.readySp} color={C.pri} /> : null}
       {pass.can ? (<>
         {tier !== "free" ? <Pressable onPress={() => Linking.openURL(MANAGE_URL)}><Text style={s.linkTx}>定期購入の確認・解約</Text></Pressable> : null}
         <Pressable onPress={pass.restore}><Text style={s.linkTx}>購入を復元する</Text></Pressable>
@@ -489,6 +511,13 @@ const s = StyleSheet.create({
   lead: { textAlign: "center", color: C.sub, marginBottom: 12 },
   card: { backgroundColor: C.card, borderRadius: 20, padding: 18, marginTop: 14, borderWidth: 1, borderColor: C.line, alignItems: "stretch" },
   bigFace: { width: 180, height: 216, borderRadius: 18, alignSelf: "center", backgroundColor: "#eee" },
+  planHead: { color: C.ink, fontWeight: "800", fontSize: 19, textAlign: "center", marginTop: 4 },
+  tbl: { borderWidth: 1, borderColor: C.line, borderRadius: 12, marginTop: 8, overflow: "hidden" },
+  tr: { flexDirection: "row", borderBottomWidth: 1, borderColor: C.line },
+  th: { flex: 1, textAlign: "center", paddingVertical: 8, fontWeight: "800", fontSize: 13 },
+  td: { flex: 1, textAlign: "center", paddingVertical: 8, fontSize: 12, color: C.ink },
+  tdL: { flex: 0.9, color: C.sub, fontWeight: "700" },
+  tdNow: { backgroundColor: C.bg },
   kicker: { color: C.sub, fontWeight: "700", marginTop: 10, textAlign: "center" },
   name: { fontSize: 32, fontWeight: "800", color: C.ink, textAlign: "center" },
   stone: { color: "#6b5aa0", fontWeight: "700", textAlign: "center", marginBottom: 6 },
