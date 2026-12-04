@@ -293,8 +293,7 @@ function Hero({ onWeb, onPick }) {
       <View style={[s.blob, { backgroundColor: C.lav, top: -30, left: -40 }]} />
       <View style={[s.blob, { backgroundColor: C.rose, top: 40, right: -50 }]} />
       <View style={[s.blob, { backgroundColor: C.aqua, bottom: -30, left: 30 }]} />
-      <Text style={s.logo}>いしけん！</Text>
-      <Text style={s.logoSub}>〜天然石研究部〜</Text>
+      <Image source={{ uri: `${SITE}img/logo.webp` }} style={{ width: size, height: size / 3, alignSelf: "center" }} resizeMode="contain" accessibilityLabel="いしけん！〜天然石研究部〜" />
       <Image source={{ uri: `${SITE}img/group.webp` }} style={{ width: size, height: size, alignSelf: "center", marginTop: 6 }} resizeMode="contain" accessibilityLabel="いしけん！主要メンバーの集合絵" />
       <View style={s.marq}>
         <Animated.View style={{ flexDirection: "row", transform: [{ translateX: x }] }}>
