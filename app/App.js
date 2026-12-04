@@ -2,7 +2,7 @@ import { createAudioPlayer, setAudioModeAsync } from "expo-audio";
 import Purchases from "react-native-purchases";
 import * as Notifications from "expo-notifications";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BackHandler, FlatList, Image, Keyboard, Linking, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Animated, BackHandler, Easing, FlatList, Image, Keyboard, Linking, Platform, Pressable, SafeAreaView, ScrollView, StatusBar as RNStatusBar, StyleSheet, useWindowDimensions, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import CHARS from "./src/chars";
@@ -17,7 +17,7 @@ const BY = new Map(CHARS.map(c => [c.n, c]));
 const COLOR = { "緑": "#79c99a", "茶": "#b88a5a", "ピンク": "#f4a5c4", "赤": "#df5f6c", "黒": "#4b4a59", "白": "#d9d2e6", "青": "#4f6fd8", "黄": "#f1cf55", "透明": "#bcd6ec", "水色": "#86d0e8", "虹": "#c9a7f0", "紫": "#a07ae0", "橙": "#f2a057", "金銀": "#d4bf78" };
 const colorOf = c => COLOR[c.color] || "#c9b2ff";
 const face = c => `${SITE}img/bust/${c.n}.webp`;
-const C = { bg: "#FAF7FF", card: "#FFFFFF", ink: "#3E3566", sub: "#7C7398", line: "#E7DEF8", pri: "#8E6AD8", pink: "#E66F9B" };
+const C = { bg: "#FAF8FF", card: "#FFFFFF", ink: "#2F355B", sub: "#6F6A8A", line: "#E5D9F7", pri: "#9C83E0", pink: "#E2799F", lav: "#DCCFFB", rose: "#F7D9E6", aqua: "#D8F1F7", gold: "#C5A46D" };
 
 const store = {
   async get(k, d) { try { const v = await AsyncStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -116,18 +116,19 @@ function usePass(userId, setStatus) {
     } catch {}
   })(); }, [userId]);
   const sync = async () => { try { const r = await api("/sync", { userId }); if (r.status) setStatus(r.status); return r.status?.tier || "free"; } catch { return "free"; } };
-  const buy = async kind => {
+  const buy = async (kind, tier) => {
     const pkg = pkgs[kind]; if (!pkg || busy) return; setBusy(true); setMsg("");
     try {
-      // 部員パスから特別部員へ（またはその逆）は、Google Play では今の定期購入を切り替える
-      const old = active.find(id => id !== pkg.product.identifier);
+      // 部員パスから特別部員へ（またはその逆）は、Google Play では今の定期購入を切り替える。
+      // 切り替えは、サーバーでも部員と確認できているときだけ(期限切れの古い購入を切り替え元にしない)
+      const old = tier && tier !== "free" ? active.find(id => id.split(":")[0] !== pkg.product.identifier.split(":")[0]) : null;
       const change = Platform.OS === "android" && old ? { oldProductIdentifier: old.split(":")[0] } : null;
       const r = change ? await Purchases.purchasePackage(pkg, null, change) : await Purchases.purchasePackage(pkg);
       setActive(r?.customerInfo?.activeSubscriptions || active);
       const t = await sync();
-      setMsg(t === kind ? (kind === "special" ? "特別部員になりました。ようこそ！" : "部員パスが有効になりました。ようこそ！") : "購入を確認しています。少し待ってから開き直してください。");
+      setMsg(t === kind ? (kind === "special" ? "特別部員になりました。ようこそ！" : "部員になりました。ようこそ！") : "購入を確認しています。少し待ってから開き直してください。");
     }
-    catch (e) { if (!e?.userCancelled) setMsg("購入できませんでした。時間をおいてもう一度お試しください。"); }
+    catch (e) { if (!e?.userCancelled) setMsg(`購入できませんでした。時間をおいてもう一度お試しください。（${e?.code || e?.message || "不明"}）`); }
     setBusy(false);
   };
   const restore = async () => {
@@ -216,7 +217,7 @@ function PlanCard({ pass, plans, status, onPick }) {
   ];
   const cols = [["無料", C.sub, "free"], ["部員パス", C.pink, "pass"], ["特別部員", C.pri, "special"]];
   const Buy = ({ kind, label, ready, color }) => (
-    <Pressable style={[s.btn, { backgroundColor: color }, (!ready || pass.busy) && { opacity: 0.5 }]} onPress={() => pass.buy(kind)} disabled={!ready || pass.busy}>
+    <Pressable style={[s.btn, { backgroundColor: color }, (!ready || pass.busy) && { opacity: 0.5 }]} onPress={() => pass.buy(kind, tier)} disabled={!ready || pass.busy}>
       <Text style={s.btnTx}>{pass.busy ? "手続き中…" : ready ? label : "準備中…"}</Text>
     </Pressable>);
   return (
@@ -245,8 +246,9 @@ function PlanCard({ pass, plans, status, onPick }) {
             {r.slice(1).map((v, i) => <Text key={i} style={[s.td, i > 0 && { fontWeight: "800", color: cols[i][1] }]}>{v}</Text>)}
           </View>))}
       </View>
-      {pass.can && tier === "free" ? <Buy kind="pass" label={`部員パスに入る${pass.price ? `（${pass.price}／月）` : ""}`} ready={pass.ready} color={C.pink} /> : null}
-      {pass.can && pass.readySp && tier !== "special" ? <Buy kind="special" label={`${tier === "pass" ? "特別部員に切り替える" : "特別部員に入る"}${pass.priceSp ? `（${pass.priceSp}／月）` : ""}`} ready={pass.readySp} color={C.pri} /> : null}
+      {pass.can && tier === "free" ? <Buy kind="pass" label={`部員になる${pass.price ? `（${pass.price}／月）` : ""}`} ready={pass.ready} color={C.pink} /> : null}
+      {pass.can && pass.readySp && tier !== "special" ? <Buy kind="special" label={`${tier === "pass" ? "特別部員に切り替える" : "特別部員になる"}${pass.priceSp ? `（${pass.priceSp}／月）` : ""}`} ready={pass.readySp} color={C.pri} /> : null}
+      {pass.msg ? <Text style={s.notice}>{pass.msg}</Text> : null}
       {pass.can ? (<>
         {tier !== "free" ? <Pressable onPress={() => Linking.openURL(MANAGE_URL)}><Text style={s.linkTx}>定期購入の確認・解約</Text></Pressable> : null}
         <Pressable onPress={pass.restore}><Text style={s.linkTx}>購入を復元する</Text></Pressable>
@@ -255,7 +257,6 @@ function PlanCard({ pass, plans, status, onPick }) {
         <Text style={s.note}>{Platform.OS === "web" ? "部員パスは、スマホのアプリ版で購入できます。" : "部員パスはまもなく購入できるようになります。"}</Text>
       )}
       <Pressable style={[s.btn, s.btnGhost]} onPress={onPick}><Text style={[s.btnTx, { color: C.pri }]}>369人を見る</Text></Pressable>
-      {pass.msg ? <Text style={s.notice}>{pass.msg}</Text> : null}
     </View>
   );
 }
@@ -276,11 +277,65 @@ function Web({ title, path, onBack }) {
     </View>);
 }
 
+// トップ：サイトと同じく集合絵と、流れていく部員の顔
+function Hero({ onWeb, onPick }) {
+  const { width } = useWindowDimensions();
+  const size = Math.min(width - 32, 420);
+  const faces = useMemo(() => { const a = CHARS.slice(0, 24); return [...a, ...a]; }, []);
+  const x = useRef(new Animated.Value(0)).current;
+  const step = 64, total = 24 * step;
+  useEffect(() => {
+    const loop = Animated.loop(Animated.timing(x, { toValue: -total, duration: 40000, easing: Easing.linear, useNativeDriver: true }));
+    loop.start(); return () => loop.stop();
+  }, []);
+  return (
+    <View style={s.hero}>
+      <View style={[s.blob, { backgroundColor: C.lav, top: -30, left: -40 }]} />
+      <View style={[s.blob, { backgroundColor: C.rose, top: 40, right: -50 }]} />
+      <View style={[s.blob, { backgroundColor: C.aqua, bottom: -30, left: 30 }]} />
+      <Text style={s.logo}>いしけん！</Text>
+      <Text style={s.logoSub}>〜天然石研究部〜</Text>
+      <Image source={{ uri: `${SITE}img/group.webp` }} style={{ width: size, height: size, alignSelf: "center", marginTop: 6 }} resizeMode="contain" accessibilityLabel="いしけん！主要メンバーの集合絵" />
+      <View style={s.marq}>
+        <Animated.View style={{ flexDirection: "row", transform: [{ translateX: x }] }}>
+          {faces.map((c, i) => <Image key={i} source={{ uri: face(c) }} style={[s.marqFace, { borderColor: colorOf(c) }]} />)}
+        </Animated.View>
+      </View>
+      <Text style={s.heroSub}><Text style={s.heroNum}>369</Text>人の部員が、あなたの推しを待っています</Text>
+      <View style={s.heroRow}>
+        <Pressable style={[s.btn, s.heroBtn, { backgroundColor: C.pink }]} onPress={() => onWeb("推し診断", "#/quiz")}><Text style={s.btnTx}>3分で推し診断 ›</Text></Pressable>
+        <Pressable style={[s.btn, s.heroBtn, s.btnGhost, { backgroundColor: "#fff" }]} onPress={onPick}><Text style={[s.btnTx, { color: C.pri }]}>369人を見る</Text></Pressable>
+      </View>
+    </View>);
+}
+
+// 今日の誕生日の子(サイトと同じ)
+function Today({ onTalk, onWeb, oshi, status }) {
+  const d = new Date(); const key = `${d.getMonth() + 1}月${d.getDate()}日`;
+  const list = CHARS.filter(c => c.date === key);
+  const c = list[0] || CHARS[(d.getDate() * 7 + d.getMonth()) % CHARS.length];
+  // 無料の人は推し1人とだけ話せる(最初に話した子が推しになるので、推し未設定ならプロフィールへ)
+  const canTalk = status.pass || oshi === c.n;
+  return (
+    <View style={[s.card, { flexDirection: "row", alignItems: "center", gap: 14 }]}>
+      <Pressable onPress={() => onWeb(c.name, `#/girl/${c.n}`)}><Image source={{ uri: face(c) }} style={[s.todayFace, { borderColor: colorOf(c) }]} /></Pressable>
+      <View style={{ flex: 1 }}>
+        <Text style={s.todayTag}>{list.length ? "今日の誕生日の子" : "今日の部員"}</Text>
+        <Text style={s.todayName}>{c.name}</Text>
+        <Text style={[s.stone, { textAlign: "left" }]}>{c.stone}</Text>
+        {list.length > 1 ? <Text style={[s.note, { textAlign: "left", marginTop: 0 }]}>今日はほかに {list.slice(1).map(x => x.name).join("・")} も誕生日</Text> : null}
+        <Pressable style={[s.btn, { paddingVertical: 10, backgroundColor: canTalk ? C.pink : C.pri }]} onPress={() => canTalk ? onTalk(c.n) : onWeb(c.name, `#/girl/${c.n}`)}>
+          <Text style={[s.btnTx, { fontSize: 14 }]}>{canTalk ? `${c.name}と話す` : `${c.name}のプロフィール`}</Text>
+        </Pressable>
+      </View>
+    </View>);
+}
+
 function Header({ title, onBack }) {
   return (
     <View style={s.header}>
-      {onBack ? <Pressable onPress={onBack} style={s.backBtn} accessibilityLabel="もどる"><Text style={s.back}>‹</Text></Pressable> : <View style={s.backBtn} />}
-      <Text style={s.title}>{title}</Text>
+      {onBack ? <Pressable onPress={onBack} style={s.backBtn} hitSlop={10} accessibilityRole="button" accessibilityLabel="もどる"><Text style={s.back}>‹ もどる</Text></Pressable> : <View style={s.backBtn} />}
+      <Text style={s.title} numberOfLines={1}>{title}</Text>
       <View style={s.backBtn} />
     </View>
   );
@@ -290,8 +345,8 @@ function Home({ userId, pass, plans, morning, onMorning, mTime, onTime, oshi, st
   const c = oshi && BY.get(oshi);
   return (
     <ScrollView contentContainerStyle={s.pad}>
-      <Text style={s.logo}>いしけん！</Text>
-      <Text style={s.lead}>天然石研究部の369人と、おしゃべりしよう。</Text>
+      <Hero onWeb={onWeb} onPick={onPick} />
+      <Today onTalk={onTalk} onWeb={onWeb} oshi={oshi} status={status} />
       {c ? (
         <View style={[s.card, { borderTopColor: colorOf(c), borderTopWidth: 6 }]}>
           <Image source={{ uri: face(c) }} style={s.bigFace} />
@@ -546,11 +601,23 @@ function Chat({ userId, user, plans, char: c, status, setStatus, onBack, onWeb }
 const s = StyleSheet.create({
   spk: { alignSelf: "flex-end", marginLeft: 6, width: 32, height: 32, borderRadius: 16, backgroundColor: "#fff", borderWidth: 1, borderColor: "#e5dcef", alignItems: "center", justifyContent: "center" },
   spkTx: { fontSize: 15 },
-  wrap: { flex: 1, backgroundColor: C.bg },
+  wrap: { flex: 1, backgroundColor: C.bg, paddingTop: Platform.OS === "android" ? (RNStatusBar.currentHeight || 24) : 0 },
   pad: { padding: 16, paddingBottom: 40 },
-  logo: { fontSize: 34, fontWeight: "800", color: C.pri, textAlign: "center", marginTop: 8 },
+  logo: { fontSize: 36, fontWeight: "900", color: C.pri, textAlign: "center", marginTop: 8, letterSpacing: 2 },
+  logoSub: { textAlign: "center", color: C.gold, fontWeight: "800", letterSpacing: 2 },
+  hero: { marginHorizontal: -16, marginTop: -16, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 18, overflow: "hidden", backgroundColor: "#F6F0FF" },
+  blob: { position: "absolute", width: 220, height: 220, borderRadius: 110, opacity: 0.7 },
+  marq: { height: 64, overflow: "hidden", marginTop: 10 },
+  marqFace: { width: 56, height: 56, borderRadius: 28, marginRight: 8, borderWidth: 2, backgroundColor: "#fff" },
+  heroSub: { textAlign: "center", color: C.ink, fontWeight: "700", marginTop: 8 },
+  heroNum: { color: C.pink, fontSize: 22, fontWeight: "900" },
+  heroRow: { flexDirection: "row", gap: 10, marginTop: 4 },
+  heroBtn: { flex: 1, paddingVertical: 12 },
+  todayFace: { width: 96, height: 96, borderRadius: 48, borderWidth: 3, backgroundColor: "#fff" },
+  todayTag: { alignSelf: "flex-start", backgroundColor: C.rose, color: C.pink, fontWeight: "800", fontSize: 12, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999, overflow: "hidden" },
+  todayName: { fontSize: 22, fontWeight: "900", color: C.ink, marginTop: 4 },
   lead: { textAlign: "center", color: C.sub, marginBottom: 12 },
-  card: { backgroundColor: C.card, borderRadius: 20, padding: 18, marginTop: 14, borderWidth: 1, borderColor: C.line, alignItems: "stretch" },
+  card: { backgroundColor: C.card, borderRadius: 22, padding: 18, marginTop: 14, borderWidth: 1, borderColor: "rgba(197,164,109,0.45)", alignItems: "stretch", shadowColor: "#7860BE", shadowOpacity: 0.14, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 3 },
   bigFace: { width: 180, height: 216, borderRadius: 18, alignSelf: "center", backgroundColor: "#eee" },
   planHead: { color: C.ink, fontWeight: "800", fontSize: 19, textAlign: "center", marginTop: 4 },
   tbl: { borderWidth: 1, borderColor: C.line, borderRadius: 12, marginTop: 8, overflow: "hidden" },
@@ -574,9 +641,9 @@ const s = StyleSheet.create({
   idTx: { color: C.sub, fontSize: 11, textAlign: "center", marginTop: 8 },
   noteSmall: { color: C.sub, fontSize: 11, textAlign: "center", paddingBottom: 6 },
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 8, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: C.line, backgroundColor: C.card },
-  backBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  back: { fontSize: 32, color: C.pri, lineHeight: 34 },
-  title: { fontSize: 18, fontWeight: "800", color: C.ink },
+  backBtn: { minWidth: 92, height: 48, alignItems: "center", justifyContent: "center", flexDirection: "row" },
+  back: { fontSize: 17, fontWeight: "800", color: C.pri, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, backgroundColor: "#F1EBFD", overflow: "hidden" },
+  title: { flex: 1, textAlign: "center", fontSize: 18, fontWeight: "800", color: C.ink },
   search: { margin: 12, marginBottom: 4, backgroundColor: C.card, borderRadius: 14, borderWidth: 1, borderColor: C.line, paddingHorizontal: 14, height: 46, fontSize: 16, color: C.ink },
   notice: { marginHorizontal: 12, marginVertical: 6, padding: 10, borderRadius: 12, backgroundColor: "#F4EDFF", color: C.ink, fontSize: 13 },
   cell: { flex: 1 / 3, alignItems: "center", padding: 6 },
