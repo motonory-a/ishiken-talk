@@ -340,20 +340,42 @@ function Header({ title, onBack }) {
   );
 }
 
+// ふわっと上下にゆれる(推しの絵を少しだけ動かす)
+function Float({ children }) {
+  const y = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(Animated.sequence([
+      Animated.timing(y, { toValue: -6, duration: 1800, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
+      Animated.timing(y, { toValue: 0, duration: 1800, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
+    ]));
+    loop.start(); return () => loop.stop();
+  }, []);
+  return <Animated.View style={{ transform: [{ translateY: y }] }}>{children}</Animated.View>;
+}
+
 function Home({ userId, pass, plans, morning, onMorning, mTime, onTime, oshi, status, user, onUser, onTalk, onPick, onWeb }) {
   const c = oshi && BY.get(oshi);
+  const { width } = useWindowDimensions();
+  const fw = Math.min(width - 72, 340);
   return (
     <ScrollView contentContainerStyle={s.pad}>
       <Hero onWeb={onWeb} onPick={onPick} />
       <Today onTalk={onTalk} onWeb={onWeb} oshi={oshi} status={status} />
       {c ? (
-        <View style={[s.card, { borderTopColor: colorOf(c), borderTopWidth: 6 }]}>
-          <Image source={{ uri: face(c) }} style={s.bigFace} />
-          <Text style={s.kicker}>あなたの推し</Text>
-          <Text style={s.name}>{c.name}</Text>
-          <Text style={s.stone}>{c.stone}の子</Text>
-          <Pressable style={[s.btn, { backgroundColor: C.pink }]} onPress={() => onTalk(c.n)}><Text style={s.btnTx}>{c.name}と話す</Text></Pressable>
-          <Text style={s.left}>今日の残り {status.left} / {status.limit} 回</Text>
+        <View style={[s.card, { padding: 0, overflow: "hidden" }]}>
+          <View style={[s.oshiBand, { backgroundColor: colorOf(c) }]}>
+            <View style={[s.blob, { backgroundColor: "#fff", opacity: 0.25, width: 160, height: 160, top: -50, right: -40 }]} />
+            <View style={[s.blob, { backgroundColor: "#fff", opacity: 0.18, width: 120, height: 120, bottom: -60, left: -30 }]} />
+            <Text style={s.oshiTag}>♡ あなたの推し</Text>
+          </View>
+          <View style={{ alignItems: "center", marginTop: -70, paddingHorizontal: 18, paddingBottom: 18 }}>
+            <Float><Pressable onPress={() => onWeb(c.name, `#/girl/${c.n}`)}><Image source={{ uri: face(c) }} style={[s.bigFace, { width: fw, height: fw * 1.2, borderColor: "#fff", borderWidth: 4 }]} /></Pressable></Float>
+            <Text style={s.name}>{c.name}</Text>
+            <Text style={s.stone}>{c.stone}の子</Text>
+            <View style={s.bubble}><Text style={s.bubbleTx}>おかえり、{callOf(user)}！今日はどんな一日だった？</Text></View>
+            <Pressable style={[s.btn, { backgroundColor: C.pink, alignSelf: "stretch" }]} onPress={() => onTalk(c.n)}><Text style={s.btnTx}>{c.name}と話す</Text></Pressable>
+            <Text style={s.left}>今日の残り {status.left} / {status.limit} 回</Text>
+          </View>
         </View>
       ) : (
         <View style={s.card}>
@@ -363,12 +385,27 @@ function Home({ userId, pass, plans, morning, onMorning, mTime, onTime, oshi, st
         </View>
       )}
       <View style={s.card}>
-        <Text style={s.kicker}>いしけん！の世界</Text>
-        <Text style={s.body}>天然石研究部の毎日は、4コマで読めます。369人のプロフィールや、推し診断もここから。</Text>
-        <Pressable style={[s.btn, { backgroundColor: C.pink }]} onPress={() => onWeb("4コマ", "#/manga")}><Text style={s.btnTx}>4コマを読む</Text></Pressable>
-        {c ? <Pressable style={[s.btn, s.btnGhost]} onPress={() => onWeb(c.name, `#/girl/${c.n}`)}><Text style={[s.btnTx, { color: C.pri }]}>{c.name}のプロフィール</Text></Pressable> : null}
-        <Pressable style={[s.btn, s.btnGhost]} onPress={() => onWeb("369人の図鑑", "#/girls")}><Text style={[s.btnTx, { color: C.pri }]}>369人の図鑑</Text></Pressable>
-        <Pressable style={[s.btn, s.btnGhost]} onPress={() => onWeb("推し診断", "#/quiz")}><Text style={[s.btnTx, { color: C.pri }]}>3分で推し診断</Text></Pressable>
+        <Text style={s.secTag}>✦ いしけん！の世界</Text>
+        <Text style={[s.body, { textAlign: "center" }]}>部室の毎日は4コマで。369人のこと、もっと知ってね。</Text>
+        <View style={s.tiles}>
+          {[
+            ["4コマを読む", "部室の毎日", `${SITE}img/4koma/001.webp`, C.rose, () => onWeb("4コマ", "#/manga")],
+            c ? [`${c.name}のこと`, "プロフィール", face(c), C.lav, () => onWeb(c.name, `#/girl/${c.n}`)]
+              : ["推し診断", "3分でわかる", `${SITE}img/group.webp`, C.lav, () => onWeb("推し診断", "#/quiz")],
+            ["369人の図鑑", "全員に会える", "grid", C.aqua, () => onWeb("369人の図鑑", "#/girls")],
+            c ? ["推し診断", "3分でわかる", `${SITE}img/group.webp`, "#FBEFD9", () => onWeb("推し診断", "#/quiz")]
+              : ["石から探す", "色・願い事から", "grid", "#FBEFD9", () => onWeb("石から探す", "#/stones")],
+          ].map(([t1, t2, img, bg, go]) => (
+            <Pressable key={t1} onPress={go} style={[s.tile, { backgroundColor: bg }]} accessibilityRole="button" accessibilityLabel={t1}>
+              {img === "grid"
+                ? <View style={[s.tileImg, { flexDirection: "row", flexWrap: "wrap" }]}>{[7, 41, 88, 150].map(n => <Image key={n} source={{ uri: `${SITE}img/bust/${n}.webp` }} style={{ width: "50%", height: "50%" }} resizeMode="cover" />)}</View>
+                : <Image source={{ uri: img }} style={s.tileImg} resizeMode="cover" />}
+              <View style={{ padding: 10 }}>
+                <Text style={s.tileT}>{t1} ›</Text>
+                <Text style={s.tileS}>{t2}</Text>
+              </View>
+            </Pressable>))}
+        </View>
       </View>
       <View style={s.card}>
         <Text style={s.kicker}>あなたの呼ばれ方</Text>
@@ -612,7 +649,7 @@ const s = StyleSheet.create({
   heroNum: { color: C.pink, fontSize: 22, fontWeight: "900" },
   heroRow: { flexDirection: "row", gap: 10, marginTop: 4 },
   heroBtn: { flex: 1, paddingVertical: 12 },
-  todayFace: { width: 96, height: 96, borderRadius: 48, borderWidth: 3, backgroundColor: "#fff" },
+  todayFace: { width: 120, height: 120, borderRadius: 60, borderWidth: 3, backgroundColor: "#fff" },
   todayTag: { alignSelf: "flex-start", backgroundColor: C.rose, color: C.pink, fontWeight: "800", fontSize: 12, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999, overflow: "hidden" },
   todayName: { fontSize: 22, fontWeight: "900", color: C.ink, marginTop: 4 },
   lead: { textAlign: "center", color: C.sub, marginBottom: 12 },
@@ -625,6 +662,16 @@ const s = StyleSheet.create({
   td: { flex: 1, textAlign: "center", paddingVertical: 8, fontSize: 12, color: C.ink },
   tdL: { flex: 0.9, color: C.sub, fontWeight: "700" },
   tdNow: { backgroundColor: C.bg },
+  oshiBand: { height: 120, alignItems: "flex-start", padding: 14, overflow: "hidden" },
+  oshiTag: { color: "#fff", fontWeight: "800", fontSize: 15, backgroundColor: "rgba(255,255,255,0.25)", paddingHorizontal: 12, paddingVertical: 4, borderRadius: 999, overflow: "hidden" },
+  bubble: { backgroundColor: C.bg, borderColor: C.line, borderWidth: 1, borderRadius: 16, paddingVertical: 10, paddingHorizontal: 14, marginTop: 10, alignSelf: "stretch" },
+  bubbleTx: { color: C.ink, fontSize: 15, lineHeight: 22, textAlign: "center" },
+  secTag: { alignSelf: "center", color: C.pri, fontWeight: "800", fontSize: 17, backgroundColor: C.lav, paddingHorizontal: 16, paddingVertical: 6, borderRadius: 999, overflow: "hidden" },
+  tiles: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", marginTop: 12, rowGap: 12 },
+  tile: { width: "48%", borderRadius: 16, overflow: "hidden" },
+  tileImg: { width: "100%", aspectRatio: 1, backgroundColor: "#fff" },
+  tileT: { color: C.ink, fontWeight: "800", fontSize: 15 },
+  tileS: { color: C.sub, fontSize: 12, marginTop: 2 },
   kicker: { color: C.sub, fontWeight: "700", marginTop: 10, textAlign: "center" },
   name: { fontSize: 32, fontWeight: "800", color: C.ink, textAlign: "center" },
   stone: { color: "#6b5aa0", fontWeight: "700", textAlign: "center", marginBottom: 6 },
